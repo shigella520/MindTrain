@@ -274,6 +274,7 @@ th { color: var(--mindtrain-muted); font-size: 11px; letter-spacing: .05em; text
 .question-row strong, .question-row em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .question-row em { color: var(--mindtrain-muted); font-size: 13px; font-style: normal; }
 .question-row small { color: var(--mindtrain-muted); white-space: nowrap; }
+.question-load-more { justify-self: center; margin-top: 6px; }
 .question-detail h2 { margin: 5px 0 10px; }
 .question-detail > p:not(.card-kicker) { line-height: 1.65; }
 .question-detail-options { display: grid; gap: 8px; padding: 0; list-style: none; }

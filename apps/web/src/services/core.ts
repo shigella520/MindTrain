@@ -86,9 +86,9 @@ export const coreApi = {
   },
   knowledgeTopic: (topicId: string) =>
     request<KnowledgeTopicDetail>(`/catalog/topics/${encodeURIComponent(topicId)}`),
-  questions: (filters: Record<string, string>) => {
+  questions: (filters: Record<string, string>, signal?: AbortSignal) => {
     const params = new URLSearchParams(filters)
-    return request<QuestionPage>(`/questions?${params}`)
+    return request<QuestionPage>(`/questions?${params}`, { signal })
   },
   question: (questionId: string) => request<QuestionDetail>(`/questions/${encodeURIComponent(questionId)}`),
   deleteQuestion: (questionId: string, expectedVersion: number, reason: string) =>
