@@ -37,5 +37,9 @@ __pycache__/
 *.log
 logs/
 
-# MindTrain runtime data
+# MindTrain runtime data and database dumps (private learning data)
 var/
+backup/
+deploy/dockge/data/
+*.dump
+*.dump.partial

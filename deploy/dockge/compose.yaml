@@ -1,0 +1,89 @@
+# MindTrain image-based stack for Dockge (or plain `docker compose`).
+#
+# Pulls prebuilt images from GHCR instead of building from source. Put this
+# file and a `.env` (copy .env.example) in the Dockge stack directory, e.g.
+# /opt/stacks/mindtrain-dev/. Never commit the real .env.
+#
+# MINDTRAIN_TAG selects the image tag for Core, MCP and Web together:
+#   dev            mutable, last Publish Dev Images run (validation stack)
+#   sha-<7 chars>  immutable build of one commit (pin / rollback)
+#   1.0.1, latest  official releases
+# To pin one image by digest instead (digests differ per image), set e.g.
+#   MINDTRAIN_CORE_IMAGE=ghcr.io/shigella520/mindtrain-core@sha256:<digest>
+# MINDTRAIN_MCP_IMAGE / MINDTRAIN_WEB_IMAGE work the same way.
+# See doc/部署与运维.md for the update, backup and rollback procedure.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mindtrain}
+      POSTGRES_USER: ${POSTGRES_USER:-mindtrain}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ${MINDTRAIN_DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  trainer-core:
+    image: ${MINDTRAIN_CORE_IMAGE:-ghcr.io/shigella520/mindtrain-core:${MINDTRAIN_TAG:-dev}}
+    environment:
+      MINDTRAIN_DATABASE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-mindtrain}
+      MINDTRAIN_DATABASE_USERNAME: ${POSTGRES_USER:-mindtrain}
+      MINDTRAIN_DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      MINDTRAIN_BOOTSTRAP_USER_ID: ${MINDTRAIN_BOOTSTRAP_USER_ID:-local-admin}
+      MINDTRAIN_BOOTSTRAP_DISPLAY_NAME: ${MINDTRAIN_BOOTSTRAP_DISPLAY_NAME:-Local Admin}
+      MINDTRAIN_BOOTSTRAP_TOKEN: ${MINDTRAIN_BOOTSTRAP_TOKEN:?set MINDTRAIN_BOOTSTRAP_TOKEN in .env}
+      MINDTRAIN_PUBLIC_DASHBOARD_ENABLED: ${MINDTRAIN_PUBLIC_DASHBOARD_ENABLED:-false}
+    ports:
+      - "${MINDTRAIN_BIND_ADDRESS:-127.0.0.1}:${MINDTRAIN_CORE_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      retries: 20
+    restart: unless-stopped
+
+  trainer-mcp:
+    image: ${MINDTRAIN_MCP_IMAGE:-ghcr.io/shigella520/mindtrain-mcp:${MINDTRAIN_TAG:-dev}}
+    environment:
+      MINDTRAIN_MCP_BIND_ADDRESS: 0.0.0.0
+      MINDTRAIN_CORE_URL: http://trainer-core:8080
+      MINDTRAIN_CORE_TOKEN: ${MINDTRAIN_BOOTSTRAP_TOKEN:?set MINDTRAIN_BOOTSTRAP_TOKEN in .env}
+      # Token Codex uses to call /mcp. Optional: falls back to the bootstrap
+      # token so existing single-token .env files keep working.
+      MINDTRAIN_MCP_ACCESS_TOKEN: ${MINDTRAIN_MCP_ACCESS_TOKEN:-${MINDTRAIN_BOOTSTRAP_TOKEN:?set MINDTRAIN_BOOTSTRAP_TOKEN in .env}}
+    ports:
+      - "${MINDTRAIN_BIND_ADDRESS:-127.0.0.1}:${MINDTRAIN_MCP_PORT:-8787}:8787"
+    depends_on:
+      trainer-core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      retries: 20
+    restart: unless-stopped
+
+  web:
+    image: ${MINDTRAIN_WEB_IMAGE:-ghcr.io/shigella520/mindtrain-web:${MINDTRAIN_TAG:-dev}}
+    ports:
+      - "${MINDTRAIN_BIND_ADDRESS:-127.0.0.1}:${MINDTRAIN_WEB_PORT:-4173}:80"
+    depends_on:
+      trainer-core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
