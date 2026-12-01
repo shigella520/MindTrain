@@ -19,6 +19,7 @@ BRIDGE_PATH = ROOT / "plugins/mindtrain/scripts/mindtrain_mcp_bridge.py"
 SPEC = importlib.util.spec_from_file_location("mindtrain_mcp_bridge", BRIDGE_PATH)
 BRIDGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BRIDGE)
+CONFIGURE = "configure_mindtrain_instance"
 
 
 class MindTrainPluginTest(unittest.TestCase):
@@ -260,9 +261,161 @@ class MindTrainPluginTest(unittest.TestCase):
                 patch.object(BRIDGE.sys.stdout, "flush", lambda: None):
             BRIDGE.run_stdio_server()
         responses = [json.loads(line) for line in output]
-        self.assertIn("error", responses[0])
-        self.assertTrue(responses[1]["result"]["isError"])
+        self.assertEqual(-32600, responses[0]["error"]["code"])
+        self.assertIsNone(responses[0]["id"])
+        self.assertEqual(-32602, responses[1]["error"]["code"])
+        self.assertEqual(5, responses[1]["id"])
         self.assertEqual({}, responses[2]["result"])
+
+    def test_stdio_json_rpc_error_codes(self):
+        def respond(payload):
+            return BRIDGE.handle_line(payload if isinstance(payload, str) else json.dumps(payload))
+
+        self.assertEqual(-32700, respond("{not json")["error"]["code"])
+        self.assertIsNone(respond("{not json")["id"])
+        self.assertEqual(-32600, respond([{"jsonrpc": "2.0", "id": 1, "method": "ping"}])["error"]["code"])
+        self.assertEqual(-32600, respond({"id": 2, "method": "ping"})["error"]["code"])
+        self.assertEqual(-32600, respond({"jsonrpc": "2.0", "id": {"x": 1}, "method": "ping"})["error"]["code"])
+        self.assertEqual(-32601, respond({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})["error"]["code"])
+        self.assertEqual(-32602, respond({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": []})["error"]["code"])
+        self.assertEqual(-32602, respond({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                                          "params": {"name": "get_learning_report", "arguments": [1]}})["error"]["code"])
+        self.assertEqual(-32602, respond({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                                          "params": {"name": "nope"}})["error"]["code"])
+        self.assertIsNone(respond({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        self.assertIsNone(respond("   \n"))
+        with patch.object(BRIDGE, "call_tool", side_effect=RuntimeError("boom")):
+            failed = respond({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "get_learning_report"}})
+        self.assertEqual(-32603, failed["error"]["code"])
+        self.assertEqual(7, failed["id"])
+
+    def test_initialize_negotiates_protocol_version(self):
+        for version in ("2025-06-18", "2025-03-26", "2024-11-05"):
+            result = BRIDGE.handle_request({"method": "initialize", "params": {"protocolVersion": version}})
+            self.assertEqual(version, result["protocolVersion"])
+        self.assertEqual("2025-06-18", BRIDGE.handle_request(
+            {"method": "initialize", "params": {"protocolVersion": "1999-01-01"}})["protocolVersion"])
+        self.assertEqual("2025-06-18", BRIDGE.handle_request({"method": "initialize"})["protocolVersion"])
+
+    def test_remote_tool_definitions_equal_golden_contract(self):
+        golden = json.loads((ROOT / "contracts/mcp/trainer-tools.json").read_text(encoding="utf-8"))
+        remote = [item for item in BRIDGE.tool_definitions() if item["name"] in BRIDGE.REMOTE_TOOL_NAMES]
+        self.assertEqual([item["name"] for item in golden], [item["name"] for item in remote])
+        for expected, actual in zip(golden, remote):
+            self.assertEqual(expected, actual, expected["name"])
+        self.assertEqual(BRIDGE.REMOTE_TOOL_NAMES, {item["name"] for item in golden})
+
+    def test_http_error_body_is_kept_sanitized_and_without_token(self):
+        import io
+
+        body = ("<html>\n<b>502 Bad Gateway</b> nginx token=secret-token Authorization: Bearer abc.def "
+                + "x" * 1000 + "</html>").encode("utf-8")
+        failure = BRIDGE.HTTPError("https://train.example.com/mcp", 502, "Bad Gateway", {}, io.BytesIO(body))
+        with patch.object(BRIDGE._OPENER, "open", side_effect=failure):
+            with self.assertRaises(BRIDGE.RetryableRemoteError) as caught:
+                BRIDGE.remote_request({"url": "https://train.example.com/mcp", "token": "secret-token"}, "ping")
+        message = str(caught.exception)
+        self.assertIn("HTTP 502: <html> <b>502 Bad Gateway</b> nginx", message)
+        self.assertNotIn("secret-token", message)
+        self.assertNotIn("abc.def", message)
+        self.assertLess(len(message), 400)
+
+        failure = BRIDGE.HTTPError("https://train.example.com/mcp", 400, "Bad Request", {}, io.BytesIO(b'{"error":"x"}'))
+        with patch.object(BRIDGE._OPENER, "open", side_effect=failure):
+            with self.assertRaisesRegex(ValueError, r'HTTP 400: \{"error":"x"\}'):
+                BRIDGE.remote_request({"url": "https://train.example.com/mcp", "token": "t"}, "ping")
+
+    def test_compatibility_check_is_cached_and_invalidated(self):
+        config = {"url": "https://train.example.com/mcp", "token": "secret"}
+        compatible = {"status": "compatible"}
+        now = [100.0]
+        BRIDGE.invalidate_compatibility_cache()
+        with patch.object(BRIDGE, "verify_config", return_value=compatible) as verify:
+            BRIDGE.cached_verify_config(config, clock=lambda: now[0])
+            BRIDGE.cached_verify_config(config, clock=lambda: now[0])
+            self.assertEqual(1, verify.call_count)
+            BRIDGE.cached_verify_config(dict(config, token="other"), clock=lambda: now[0])
+            self.assertEqual(2, verify.call_count)
+            now[0] += BRIDGE.COMPATIBILITY_CACHE_SECONDS + 1
+            BRIDGE.cached_verify_config(dict(config, token="other"), clock=lambda: now[0])
+            self.assertEqual(3, verify.call_count)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "plugin.json"
+            BRIDGE.save_config(config["url"], config["token"], path)
+            BRIDGE.invalidate_compatibility_cache()
+            with patch.dict(os.environ, {"MINDTRAIN_PLUGIN_CONFIG": str(path)}), \
+                    patch.object(BRIDGE, "verify_config", return_value=compatible) as verify, \
+                    patch.object(BRIDGE, "call_remote_tool", return_value={"isError": False}) as remote:
+                BRIDGE.call_tool("get_learning_report", {})
+                BRIDGE.call_tool("get_learning_report", {})
+                self.assertEqual(1, verify.call_count)
+                self.assertEqual(2, remote.call_count)
+                remote.side_effect = ValueError("MindTrain returned HTTP 500")
+                self.assertTrue(BRIDGE.call_tool("get_learning_report", {})["isError"])
+                remote.side_effect = None
+                BRIDGE.call_tool("get_learning_report", {})
+                self.assertEqual(2, verify.call_count)
+        BRIDGE.invalidate_compatibility_cache()
+
+    def test_structured_content_is_always_an_object(self):
+        wrapped = BRIDGE.normalize_remote_result(
+            {"content": [{"type": "text", "text": "[]"}], "structuredContent": [{"id": "java"}], "isError": False})
+        self.assertEqual({"items": [{"id": "java"}]}, wrapped["structuredContent"])
+        unchanged = {"structuredContent": {"items": []}, "isError": False}
+        self.assertIs(unchanged, BRIDGE.normalize_remote_result(unchanged))
+        self.assertEqual({"value": 3}, BRIDGE.content_result(3)["structuredContent"])
+
+    def test_configure_accepts_token_from_environment_or_file_without_echoing_it(self):
+        compatibility = {"status": "compatible"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "plugin.json"
+            token_file = root / "token.txt"
+            token_file.write_text("file-secret\n", encoding="utf-8")
+            environment = {"MINDTRAIN_PLUGIN_CONFIG": str(config), "MINDTRAIN_TEST_TOKEN": "env-secret"}
+            with patch.dict(os.environ, environment), patch.object(BRIDGE, "verify_config", return_value=compatibility):
+                result = BRIDGE.call_tool(CONFIGURE, {"url": "https://train.example.com/mcp",
+                                                      "tokenEnv": "MINDTRAIN_TEST_TOKEN"})
+                self.assertFalse(result["isError"])
+                self.assertEqual("tokenEnv", result["structuredContent"]["tokenSource"])
+                self.assertNotIn("warning", result["structuredContent"])
+                self.assertEqual("env-secret", BRIDGE.load_config()["token"])
+                self.assertNotIn("env-secret", json.dumps(result))
+
+                result = BRIDGE.call_tool(CONFIGURE, {"url": "https://train.example.com/mcp",
+                                                      "tokenFile": str(token_file)})
+                self.assertFalse(result["isError"])
+                self.assertEqual("file-secret", BRIDGE.load_config()["token"])
+                self.assertNotIn("file-secret", json.dumps(result))
+
+                legacy = BRIDGE.call_tool(CONFIGURE, {"url": "https://train.example.com/mcp", "token": "chat-secret"})
+                self.assertIn("warning", legacy["structuredContent"])
+                self.assertNotIn("chat-secret", json.dumps(legacy))
+
+                for arguments in (
+                    {"url": "https://train.example.com/mcp"},
+                    {"url": "https://train.example.com/mcp", "tokenEnv": "MISSING_VAR_FOR_TEST"},
+                    {"url": "https://train.example.com/mcp", "tokenEnv": "looks like a token!"},
+                    {"url": "https://train.example.com/mcp", "tokenFile": "relative.txt"},
+                    {"url": "https://train.example.com/mcp", "tokenEnv": "MINDTRAIN_TEST_TOKEN", "token": "x-secret"},
+                ):
+                    failed = BRIDGE.call_tool(CONFIGURE, arguments)
+                    self.assertTrue(failed["isError"], arguments)
+                    self.assertNotIn("secret", json.dumps(failed).replace("MINDTRAIN", ""), arguments)
+
+        configure = next(item for item in BRIDGE.tool_definitions() if item["name"] == CONFIGURE)
+        self.assertEqual(["url"], configure["inputSchema"]["required"])
+        self.assertTrue({"token", "tokenEnv", "tokenFile"} <= set(configure["inputSchema"]["properties"]))
+
+    def test_save_config_does_not_require_fchmod(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "plugin.json"
+            with patch.object(BRIDGE.os, "fchmod", side_effect=AttributeError("unavailable"), create=True):
+                BRIDGE.save_config("https://train.example.com/mcp", "secret", path)
+            self.assertEqual("secret", json.loads(path.read_text())["token"])
+            if os.name != "nt":
+                self.assertEqual(stat.S_IRUSR | stat.S_IWUSR, stat.S_IMODE(path.stat().st_mode))
 
     def test_local_reference_library_indexes_searches_and_stays_private(self):
         with tempfile.TemporaryDirectory() as directory:
