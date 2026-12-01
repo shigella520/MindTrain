@@ -77,7 +77,7 @@ onMounted(() => {
 <template>
   <main class="admin-page page-container">
     <aside class="admin-sidebar">
-      <div><p class="eyebrow">MINDTRAIN ADMIN</p><h2>管理模块</h2></div>
+      <div><h2>管理模块</h2></div>
       <nav>
         <a class="active" href="#overview"><CircleGauge :size="18" />概览</a>
         <a href="#training-settings"><SlidersHorizontal :size="18" />训练配置</a>
@@ -90,7 +90,7 @@ onMounted(() => {
 
     <div class="admin-workspace">
       <section id="overview" class="admin-panel">
-        <div class="panel-head"><div><p class="card-kicker">OVERVIEW</p><h1>内容与训练概览</h1></div><span class="state-badge">Single user</span></div>
+        <div class="panel-head"><div><h1>内容与训练概览</h1></div><span class="state-badge">单用户</span></div>
         <div class="admin-stat-grid">
           <article><FileQuestion :size="22" /><span>已学习可复习</span><strong>{{ dashboard.overview.reviewableQuestionCount }}</strong></article>
           <article><BookCopy :size="22" /><span>待答 AI 题</span><strong>{{ dashboard.overview.pendingGeneratedQuestions }}</strong></article>
@@ -101,7 +101,7 @@ onMounted(() => {
 
       <section id="training-settings" class="admin-panel">
         <div class="panel-head">
-          <div><p class="card-kicker">TRAINING POLICY</p><h2>训练配置</h2></div>
+          <div><h2>训练配置</h2></div>
           <span class="state-badge">数据库配置</span>
         </div>
         <p class="panel-description">新建 Session 统一使用这里的题量设置。复习题数量由总题数减去新题数自动计算。</p>
@@ -154,7 +154,7 @@ onMounted(() => {
       </section>
 
       <section id="content" class="admin-panel">
-        <div class="panel-head"><div><p class="card-kicker">CONTENT</p><h2>内容治理</h2></div><RouterLink class="state-badge" to="/catalog">打开知识目录</RouterLink></div>
+        <div class="panel-head"><div><h2>内容治理</h2></div><RouterLink class="state-badge" to="/catalog">打开知识目录</RouterLink></div>
         <div class="table-shell">
           <table>
             <thead><tr><th>资产类型</th><th>数量</th><th>当前边界</th><th>状态</th></tr></thead>
@@ -170,7 +170,7 @@ onMounted(() => {
       </section>
 
       <section id="topics" class="admin-panel">
-        <div class="panel-head"><div><p class="card-kicker">MASTERY CLASSIFICATION</p><h2>知识掌握分类</h2></div></div>
+        <div class="panel-head"><div><h2>知识掌握分类</h2></div></div>
         <div class="admin-mastery-grid">
           <section>
             <h3>待加强</h3>
@@ -199,7 +199,7 @@ onMounted(() => {
       </section>
 
       <section id="service" class="admin-panel">
-        <div class="panel-head"><div><p class="card-kicker">INSTANCE</p><h2>服务状态</h2></div></div>
+        <div class="panel-head"><div><h2>服务状态</h2></div></div>
         <div class="service-list">
           <article><span class="service-icon"><ServerCog :size="20" /></span><div><strong>Training Core</strong><em>{{ config.apiBaseUrl }}</em></div><span class="table-status" :class="dashboard.error ? 'danger' : 'success'">{{ dashboard.error ? '不可用' : '已连接' }}</span></article>
           <article><span class="service-icon"><Database :size="20" /></span><div><strong>PostgreSQL</strong><em>当前页面不单独探测数据库</em></div><span class="table-status">由 Core 管理</span></article>

@@ -66,7 +66,34 @@ onMounted(() => {
   if (!showCodexIntro.value && config.configured) void loadDomains()
 })
 
-onBeforeUnmount(() => window.clearTimeout(copiedTimer))
+const KEY_OPTION: Record<string, string> = { a: 'A', b: 'B', c: 'C', d: 'D', 1: 'A', 2: 'B', 3: 'C', 4: 'D' }
+
+// Keyboard answering mirrors the Codex aliases: A–D or 1–4 toggle an option, Enter submits or continues.
+function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+  if (status.value === 'question' && assignment.value) {
+    const optionId = KEY_OPTION[event.key.toLowerCase()]
+    if (optionId && assignment.value.question.options.some(option => option.id === optionId)) {
+      event.preventDefault()
+      toggleOption(optionId)
+    } else if (event.key === 'Enter' && selected.value.length && (target?.closest('.option-list') || !target?.closest('button, a'))) {
+      // Enter on a focused option submits instead of toggling that option again.
+      event.preventDefault()
+      void submit()
+    }
+  } else if (status.value === 'result' && event.key === 'Enter' && !target?.closest('button, a')) {
+    event.preventDefault()
+    void next()
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.clearTimeout(copiedTimer)
+})
 
 async function start() {
   if (!selectedDomainId.value) return
@@ -175,7 +202,7 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
 
     <section v-if="showCodexIntro" class="training-card codex-first-card reveal">
       <div class="intro-icon"><Code2 :size="30" /></div>
-      <p class="eyebrow">CODEX FIRST</p>
+      <p class="eyebrow">推荐方式</p>
       <h1>推荐使用 Codex 完成完整训练</h1>
       <p class="codex-first-summary">Codex 可以在答题过程中随时回答追问，并在题库不足时为当前会话生成带来源的 AI 临时题。Web 目前只负责复习 Core 中已有的题目。</p>
       <div class="codex-setup-guide">
@@ -224,7 +251,7 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
 
     <section v-else-if="status === 'idle'" class="training-card training-intro reveal">
       <div class="intro-icon"><Sparkles :size="30" /></div>
-      <p class="eyebrow">DAILY TRAINING</p>
+      <p class="eyebrow">每日训练</p>
       <h1>准备好开始今天的训练了吗？</h1>
       <p>默认优先安排到期复习，并在积压和实例配置允许时加入新题。</p>
       <label v-if="domains.length > 1" class="training-domain-picker">
@@ -271,7 +298,7 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
           <span aria-hidden="true">{{ option.id }}</span><strong aria-hidden="true">{{ option.text }}</strong><i aria-hidden="true"><Check :size="16" /></i>
         </button>
       </div>
-      <p class="answer-prompt">点击选项作答，确认后提交。</p>
+      <p class="answer-prompt">点击选项作答，确认后提交。<span class="keyboard-hint">键盘：A–D 或 1–4 选择，Enter 提交</span></p>
       <div class="training-actions">
         <button class="button ghost" type="button" @click="finish">结束训练</button>
         <button v-if="canReject" class="button ghost" type="button" @click="rejectGeneratedQuestion">不适合，换一题</button>
@@ -323,7 +350,7 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
 
     <section v-else-if="status === 'complete'" class="training-card centered-card reveal">
       <div class="completion-orb"><Check :size="34" /></div>
-      <p class="eyebrow">SESSION COMPLETE</p>
+      <p class="eyebrow">训练完成</p>
       <h1>今天的训练已保存</h1>
       <p>复习状态和薄弱知识点已经更新，下次调度会根据本轮表现重新排序。</p>
       <RouterLink class="button primary" to="/">查看学习看板</RouterLink>

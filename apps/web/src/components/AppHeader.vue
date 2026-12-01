@@ -28,9 +28,9 @@ onBeforeUnmount(() => {
 
 <template>
   <header class="topbar reveal" :class="{ 'menu-open': menuOpen }">
-    <RouterLink class="brand-mark" to="/" aria-label="MindTrain Dashboard">
+    <RouterLink class="brand-mark" to="/" aria-label="MindTrain 看板">
       <img class="brand-icon" src="/icon-192.png" alt="" />
-      <span class="brand-text">MindTrain Dashboard</span>
+      <span class="brand-text">MindTrain</span>
     </RouterLink>
     <nav class="primary-nav" aria-label="主导航">
       <RouterLink to="/"><LayoutDashboard :size="17" />看板</RouterLink>

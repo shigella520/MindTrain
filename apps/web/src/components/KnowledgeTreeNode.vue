@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronRight, FileQuestion, Layers3 } from '@lucide/vue'
+import { ChevronRight, Layers3 } from '@lucide/vue'
 import type { KnowledgeTopicNode } from '../types/api'
 
 const props = defineProps<{
@@ -21,7 +21,7 @@ const forceExpanded = computed(() => props.matchedIds !== null && props.node.chi
 const effectivelyExpanded = computed(() => expanded.value || forceExpanded.value)
 const statusLabel = computed(() => ({
   untrained: '未训练', accumulating: '积累中', needs_work: '待加强', strengthening: '巩固中', strong: '已掌握',
-} as Record<string, string>)[props.node.training.status || ''] || '进度汇总')
+} as Record<string, string>)[props.node.training.status || ''] || '')
 watch(() => props.expandAll, value => { expanded.value = value })
 </script>
 
@@ -37,8 +37,7 @@ watch(() => props.expandAll, value => { expanded.value = value })
       ><ChevronRight :size="15" /></button>
       <button class="tree-topic" type="button" @click="emit('select', node.id)">
         <Layers3 :size="16" />
-        <span><strong>{{ node.name }}</strong><em>{{ node.activeQuestionCount }} 道题 · {{ node.training.dueCount }} 道到期 · {{ statusLabel }}</em></span>
-        <FileQuestion v-if="node.activeQuestionCount" :size="14" />
+        <span><strong>{{ node.name }}</strong><em>{{ node.activeQuestionCount }} 道题 · {{ node.training.dueCount }} 道到期<template v-if="statusLabel"> · {{ statusLabel }}</template></em></span>
       </button>
     </div>
     <ul v-if="node.children.length && effectivelyExpanded">

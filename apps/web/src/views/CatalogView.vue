@@ -102,7 +102,7 @@ onMounted(loadDomains)
 <template>
   <main class="catalog-page page-container">
     <header class="catalog-heading">
-      <div><p class="eyebrow">KNOWLEDGE CATALOG</p><h1>知识目录</h1><p>浏览训练领域、知识点树、题目覆盖与掌握情况。创建新领域时，请将提示中的“【我的学习目标】”替换为具体内容。</p></div>
+      <div><h1>知识目录</h1><p>浏览训练领域、知识点树、题目覆盖与掌握情况。创建新领域时，请将提示中的“【我的学习目标】”替换为具体内容。</p></div>
       <button class="button secondary" type="button" @click="copyPrompt"><Check v-if="copied" :size="17" /><Copy v-else :size="17" />{{ copied ? '已复制' : '复制 Codex 初始化提示' }}</button>
     </header>
 
@@ -145,10 +145,10 @@ onMounted(loadDomains)
 
       <aside class="catalog-detail">
         <template v-if="topic">
-          <p class="card-kicker">TOPIC DETAIL</p><h2>{{ topic.name }}</h2>
+          <p class="card-kicker">知识点详情</p><h2>{{ topic.name }}</h2>
           <p class="topic-path">{{ [topic.domainName, ...topic.ancestorPath, topic.name].join(' / ') }}</p>
           <p class="topic-description">{{ topic.description || '暂无知识点说明。' }}</p>
-          <div class="topic-metrics"><RouterLink :to="{ path: '/questions', query: { topicId: topic.id, learningState: 'learned' } }"><FileQuestion :size="16" /><strong>{{ topic.activeQuestionCount }}</strong>查看题目</RouterLink><span><strong>{{ topic.masteryScore ?? '—' }}</strong>掌握度</span><span><strong>{{ topic.training.dueCount }}</strong>到期复习</span></div>
+          <div class="topic-metrics"><RouterLink :to="{ path: '/questions', query: { domainId: topic.domainId, topicId: topic.id, learningState: 'learned' } }"><FileQuestion :size="16" /><strong>{{ topic.activeQuestionCount }}</strong>查看题目</RouterLink><span><strong>{{ topic.masteryScore ?? '—' }}</strong>掌握度</span><span><strong>{{ topic.training.dueCount }}</strong>到期复习</span></div>
           <div class="topic-section"><h3>训练状态</h3><div class="topic-tags"><span v-if="topic.training.status">{{ ({ untrained: '未训练', accumulating: '数据积累中', needs_work: '待加强', strengthening: '巩固中', strong: '已掌握' } as Record<string,string>)[topic.training.status] }}</span><span v-else>子知识点汇总</span><span v-if="topic.training.overdueCount">{{ topic.training.overdueCount }} 道已逾期</span><span>{{ topic.training.attemptCount }} 次证据</span></div></div>
           <div v-if="topic.keywords.length" class="topic-section"><h3>关键词</h3><div class="topic-tags"><span v-for="keyword in topic.keywords" :key="keyword">{{ keyword }}</span></div></div>
           <div class="topic-section"><h3>来源</h3><div v-if="topic.sources.length" class="topic-sources"><article v-for="(source, index) in topic.sources" :key="String(source.id || index)"><strong>{{ source.title || source.id || '来源' }}</strong><span>{{ source.url }}</span></article></div><p v-else>尚未绑定参考资料。</p></div>

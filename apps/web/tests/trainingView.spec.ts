@@ -8,7 +8,7 @@ import type { KnowledgeDomain, NextAssignment } from '../src/types/api'
 
 vi.mock('../src/services/core', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/services/core')>()
-  return { ...actual, coreApi: { knowledgeDomains: vi.fn(), createSession: vi.fn(), nextAssignment: vi.fn() } }
+  return { ...actual, coreApi: { knowledgeDomains: vi.fn(), createSession: vi.fn(), nextAssignment: vi.fn(), submitAnswer: vi.fn() } }
 })
 
 const INTRO_KEY = 'mindtrain-codex-intro-seen'
@@ -72,5 +72,37 @@ describe('TrainingView', () => {
     await options[1].trigger('click')
     expect(options.map(option => option.attributes('aria-pressed'))).toEqual(['false', 'true'])
     expect(wrapper.text()).toContain('点击选项作答，确认后提交')
+  })
+
+  it('answers with A–D or 1–4 keys and submits on Enter', async () => {
+    localStorage.setItem(INTRO_KEY, '1')
+    vi.mocked(coreApi.knowledgeDomains).mockResolvedValue([domain])
+    vi.mocked(coreApi.createSession).mockResolvedValue({ id: 's', targetCount: 5, completedMainQuestions: 0 } as never)
+    vi.mocked(coreApi.nextAssignment).mockResolvedValue({
+      status: 'assignment',
+      assignment: {
+        assignmentId: 'a', attemptType: 'main', sourceKind: 'review',
+        question: { id: 'q', type: 'multiple_choice', title: 'T', stem: 'Stem', difficulty: 2,
+          options: [{ id: 'A', text: 'Alpha' }, { id: 'B', text: 'Beta' }, { id: 'C', text: 'Gamma' }, { id: 'D', text: 'Delta' }] },
+      },
+    } as unknown as NextAssignment)
+    vi.mocked(coreApi.submitAnswer).mockResolvedValue({ correct: true, correctOptionIds: ['A', 'C'] } as never)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('开始今日训练'))!.trigger('click')
+    await flushPromises()
+
+    const press = async (key: string) => { window.dispatchEvent(new KeyboardEvent('keydown', { key })); await flushPromises() }
+    await press('3')
+    await press('a')
+    await press('b')
+    await press('B')
+    const pressed = wrapper.findAll('.option-list button').map(option => option.attributes('aria-pressed'))
+    expect(pressed).toEqual(['true', 'false', 'true', 'false'])
+
+    await press('Enter')
+    expect(coreApi.submitAnswer).toHaveBeenCalledWith('a', 'A,C')
+    wrapper.unmount()
   })
 })
