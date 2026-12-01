@@ -168,7 +168,7 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
         </article>
         <article>
           <span>3</span>
-          <div><h3>首次配置私有实例</h3><code>$mindtrain Configure my private MindTrain instance.</code><p>配置 MCP 地址 <strong>{{ suggestedMcpUrl }}</strong> 和部署时设置的 Bootstrap Token。</p></div>
+          <div><h3>首次配置私有实例</h3><code>$mindtrain Configure my private MindTrain instance.</code><p>配置 MCP 地址 <strong>{{ suggestedMcpUrl }}</strong> 和部署时设置的 Bootstrap Token。</p><p class="codex-setup-note">该地址要求外部 HTTPS 反向代理把 <code>/mcp</code> 转发到 Trainer MCP（默认 <code>127.0.0.1:8787/mcp</code>）；Web 容器本身不提供 MCP，未配置代理时请改用实际的 MCP 地址。</p></div>
         </article>
       </div>
       <div class="codex-first-actions">
@@ -229,15 +229,17 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
       </div>
       <p class="eyebrow">{{ assignment.question.title }}</p>
       <h1>{{ assignment.question.stem }}</h1>
-      <div class="option-list">
+      <div class="option-list" role="group" :aria-label="isMultiple ? '选项（可多选）' : '选项（单选）'">
         <button
           v-for="option in assignment.question.options"
           :key="option.id"
           type="button"
           :class="{ selected: selected.includes(option.id) }"
+          :aria-pressed="selected.includes(option.id)"
+          :aria-label="`选项 ${option.id}：${option.text}`"
           @click="toggleOption(option.id)"
         >
-          <span>{{ option.id }}</span><strong>{{ option.text }}</strong><i><Check :size="16" /></i>
+          <span aria-hidden="true">{{ option.id }}</span><strong aria-hidden="true">{{ option.text }}</strong><i aria-hidden="true"><Check :size="16" /></i>
         </button>
       </div>
       <p class="answer-prompt">请回复选项字母，可用逗号分隔。</p>

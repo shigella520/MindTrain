@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BookOpen, CheckCircle2, EyeOff, FileQuestion, Search, XCircle } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import { coreApi, CoreApiError } from '../services/core'
 import { useConfigStore } from '../stores/config'
 import type { KnowledgeDomain, QuestionDetail, QuestionSummary } from '../types/api'
 
+const PAGE_SIZE = 50
+
 const config = useConfigStore()
 const route = useRoute()
 const domains = ref<KnowledgeDomain[]>([])
+const domainError = ref('')
 const items = ref<QuestionSummary[]>([])
+const total = ref(0)
+const nextCursor = ref<string | null>(null)
 const selected = ref<QuestionDetail | null>(null)
 const loading = ref(false)
+const loadingMore = ref(false)
 const error = ref('')
 const query = ref('')
 const domainId = ref('')
@@ -25,28 +31,65 @@ const confirmingDelete = ref(false)
 const deletionReason = ref('不再需要训练这道题')
 const notice = ref('')
 let timer: number | undefined
+// Only the latest list request may update the page; older responses are aborted and ignored.
+let requestSeq = 0
+let inFlight: AbortController | undefined
 
 const listTitle = computed(() => learningState.value === 'all' ? '全部题目' : learningState.value === 'unseen' ? '未学习题目' : '已学习题目')
 const emptyCopy = computed(() => `没有符合条件的${listTitle.value}`)
 
-async function load() {
-  if (!config.configured) return
-  loading.value = true
+function currentFilters(): Record<string, string> {
+  const filters: Record<string, string> = { learningState: learningState.value, limit: String(PAGE_SIZE), status: questionStatus.value }
+  if (query.value.trim()) filters.q = query.value.trim()
+  if (domainId.value) filters.domainId = domainId.value
+  if (topicId.value.trim()) filters.topicId = topicId.value.trim()
+  if (type.value) filters.type = type.value
+  if (result.value) filters.result = result.value
+  return filters
+}
+
+async function load(append = false) {
+  if (!config.configured || (append && !nextCursor.value)) return
+  inFlight?.abort()
+  const controller = new AbortController()
+  inFlight = controller
+  const seq = ++requestSeq
+  const filters = currentFilters()
+  if (append && nextCursor.value) filters.cursor = nextCursor.value
+  if (append) loadingMore.value = true
+  else loading.value = true
   error.value = ''
   try {
-    const filters: Record<string, string> = { learningState: learningState.value, limit: '100', status: questionStatus.value }
-    if (query.value.trim()) filters.q = query.value.trim()
-    if (domainId.value) filters.domainId = domainId.value
-    if (topicId.value.trim()) filters.topicId = topicId.value.trim()
-    if (type.value) filters.type = type.value
-    if (result.value) filters.result = result.value
-    const page = await coreApi.questions(filters)
-    items.value = page.items
-    if (selected.value && !items.value.some(item => item.id === selected.value?.summary.id)) selected.value = null
+    const page = await coreApi.questions(filters, controller.signal)
+    if (seq !== requestSeq) return
+    if (append) {
+      const known = new Set(items.value.map(item => item.id))
+      items.value = [...items.value, ...page.items.filter(item => !known.has(item.id))]
+    } else {
+      items.value = page.items
+      if (selected.value && !items.value.some(item => item.id === selected.value?.summary.id)) selected.value = null
+    }
+    total.value = page.total
+    nextCursor.value = page.nextCursor
   } catch (cause) {
+    if (seq !== requestSeq) return
     error.value = cause instanceof CoreApiError ? cause.message : '题库读取失败'
   } finally {
-    loading.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+      loadingMore.value = false
+      inFlight = undefined
+    }
+  }
+}
+
+async function loadDomains() {
+  domainError.value = ''
+  try {
+    domains.value = await coreApi.knowledgeDomains()
+  } catch (cause) {
+    domains.value = []
+    domainError.value = `领域列表读取失败：${cause instanceof Error ? cause.message : '未知错误'}`
   }
 }
 
@@ -87,11 +130,14 @@ watch([domainId, topicId, type, learningState, result, questionStatus], () => {
   confirmingDelete.value = false
   void load()
 })
-watch(query, () => { window.clearTimeout(timer); timer = window.setTimeout(load, 180) })
+watch(query, () => { window.clearTimeout(timer); timer = window.setTimeout(() => void load(), 180) })
 onMounted(async () => {
   if (!config.configured) return
-  domains.value = await coreApi.knowledgeDomains().catch(() => [])
-  await load()
+  await Promise.all([loadDomains(), load()])
+})
+onBeforeUnmount(() => {
+  window.clearTimeout(timer)
+  inFlight?.abort()
 })
 </script>
 
@@ -114,17 +160,23 @@ onMounted(async () => {
         <select v-model="learningState" aria-label="学习状态"><option value="all">全部学习状态</option><option value="learned">已学习</option><option value="unseen">未学习</option></select>
         <select v-model="result" :disabled="learningState === 'unseen'"><option value="">最近结果不限</option><option value="correct">最近答对</option><option value="wrong">最近答错</option></select>
       </section>
-      <p v-if="error" class="error-banner">{{ error }}</p>
+      <p v-if="domainError" class="error-banner" role="alert">{{ domainError }}</p>
+      <p v-if="error" class="error-banner" role="alert">{{ error }}</p>
       <p v-if="notice" role="status">{{ notice }}</p>
       <section class="question-bank-workspace">
         <div class="question-list content-card">
-          <div class="catalog-panel-title"><FileQuestion :size="18" /><strong>{{ listTitle }}</strong><span class="catalog-count">{{ items.length }}</span></div>
+          <div class="catalog-panel-title"><FileQuestion :size="18" /><strong>{{ listTitle }}</strong><span class="catalog-count" :title="`已显示 ${items.length} / ${total}`">{{ total }}</span></div>
           <p v-if="loading" class="catalog-no-result">正在读取题库…</p>
           <p v-else-if="!items.length" class="catalog-no-result">{{ emptyCopy }}</p>
-          <button v-for="item in items" v-else :key="item.id" type="button" class="question-row" :class="{ active: selected?.summary.id === item.id }" @click="openQuestion(item.id)">
-            <span><strong>{{ item.title }}</strong><em>{{ item.stem }}</em></span>
-            <small>{{ item.type === 'multiple_choice' ? '多选' : '单选' }} · 难度 {{ item.difficulty }} · {{ item.attemptCount }} 次作答</small>
-          </button>
+          <template v-else>
+            <button v-for="item in items" :key="item.id" type="button" class="question-row" :class="{ active: selected?.summary.id === item.id }" @click="openQuestion(item.id)">
+              <span><strong>{{ item.title }}</strong><em>{{ item.stem }}</em></span>
+              <small>{{ item.type === 'multiple_choice' ? '多选' : '单选' }} · 难度 {{ item.difficulty }} · {{ item.attemptCount }} 次作答</small>
+            </button>
+            <button v-if="nextCursor" type="button" class="button secondary question-load-more" :disabled="loadingMore" @click="load(true)">
+              {{ loadingMore ? '正在加载…' : `加载更多（已显示 ${items.length} / ${total}）` }}
+            </button>
+          </template>
         </div>
         <aside class="question-detail content-card">
           <template v-if="selected">

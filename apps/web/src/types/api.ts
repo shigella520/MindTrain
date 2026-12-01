@@ -1,283 +1,47 @@
-export interface MasteryTopic {
-  topic_id: string
-  name: string | null
-  domain_id: string
-  domain_name: string
-  topic_path: string
-  mastery_score: number
-  correct_count: number
-  wrong_count: number
-  attempt_count: number
-  last_answered_at: string
-}
+/**
+ * Component-facing API types, derived from the generated Trainer Core contract types.
+ * Regenerate with `pnpm gen:api` after editing contracts/openapi/trainer-core.yaml.
+ */
+import type { components } from './generated/trainer-core'
 
-export interface Overview {
-  attempts: number
-  correct: number
-  accuracy: number
-  todayCompletedMainQuestions: number
-  todayCorrectMainQuestions: number
-  todayAccuracy: number
-  todayReviewCompleted: number
-  todayNewItemsIntroduced: number
-  todayCompletedSessions: number
-  dailyTarget: number
-  reviewBudget: number
-  newBudget: number
-  reportingTimeZone: string
-  completedSessions: number
-  dueCount: number
-  oldestDueAt?: string
-  newItemAllowance: number
-  newItemsPaused: boolean
-  schedulerStatus: 'healthy' | 'due' | 'overdue' | 'paused' | 'completed'
-  newItemsPauseReason?: 'backlog_count' | 'overdue_age' | 'backlog_count_and_overdue_age'
-  schedulerProvider?: string
-  schedulerProviderName?: string
-  activeQuestions: number
-  reviewableQuestionCount: number
-  unseenQuestionCount: number
-  pendingGeneratedQuestions: number
-  knowledgeDomainCount: number
-  knowledgeTopicCount: number
-  weakTopics: MasteryTopic[]
-  strongTopics: MasteryTopic[]
-  insufficientEvidenceTopics: MasteryTopic[]
-  insufficientEvidenceTopicCount: number
-}
+type Schemas = components['schemas']
 
-export interface Backlog {
-  dueCount: number
-  oldestDueAt: string | null
-  newItemAllowance: number
-  newItemsPaused: boolean
-}
+export type ApiError = Schemas['Error']
 
-export interface TrainingSettings {
-  questionCount: number
-  newBudget: number
-  reviewBudget: number
-  backlogPauseThreshold: number
-  overduePauseDays: number
-  pendingCandidateTtlHours: number
-  reportingTimeZone: string
-  updatedAt: string
-  updatedBy: string | null
-}
+export type MasteryTopic = Schemas['MasteryTopic']
+export type Overview = Schemas['LearningReport']
+export type Backlog = Schemas['SchedulerBacklog']
 
-export interface Session {
-  id: string
-  domainId: string
-  domainName: string
-  status: string
-  targetCount: number
-  completedMainQuestions: number
-  followUpCount: number
-  schedulerProvider: string
-  startedAt: string
-  endedAt: string | null
-}
+export type UpdateTrainingSettings = Schemas['UpdateTrainingSettings']
+export type TrainingSettings = Schemas['TrainingSettings']
 
-export interface QuestionOption {
-  id: string
-  text: string
-}
+export type Session = Schemas['Session']
+export type QuestionType = Schemas['QuestionType']
+export type QuestionOption = Schemas['QuestionOption']
+/** Safe presentation of a pending question: no answer, explanation or sources. */
+export type Question = Schemas['SafeQuestion']
+export type Assignment = Schemas['Assignment']
+export type TopicContext = Schemas['TopicContext']
+export type GenerationProfile = Schemas['GenerationProfile']
+export type NextAssignment = Schemas['NextAssignment']
 
-export interface Question {
-  id: string
-  version: number
-  type: 'single_choice' | 'multiple_choice'
-  title: string
-  stem: string
-  options: QuestionOption[]
-  topicIds: string[]
-  difficulty: number
-  importance: number
-}
+export type Explanation = Schemas['Explanation']
+export type QuestionSource = Schemas['QuestionSource']
+export type Attempt = Schemas['Attempt']
+export type RejectedGeneratedQuestion = Schemas['RejectedGeneratedQuestion']
 
-export interface Assignment {
-  assignmentId: string
-  attemptType: string
-  parentAttemptId: string | null
-  sourceKind: string
-  selectionReason: 'DUE_REVIEW' | 'PLANNED_NEW' | 'SHORTAGE_FILL' | 'AI_CANDIDATE' | 'FOLLOW_UP' | null
-  question: Question
-  answerPrompt: string
-}
+export type QuestionStatus = Schemas['QuestionStatus']
+export type QuestionContent = Schemas['QuestionContent']
+export type QuestionSummary = Schemas['QuestionSummary']
+export type QuestionPage = Schemas['QuestionPage']
+export type QuestionAttemptSummary = Schemas['QuestionAttemptSummary']
+export type QuestionDetail = Schemas['QuestionDetail']
+export type QuestionLifecycleResult = Schemas['QuestionLifecycleResult']
 
-export interface NextAssignment {
-  status: 'assignment' | 'generation_required' | 'no_available_items' | 'session_complete'
-  assignment: Assignment | null
-  message: string | null
-  generationContext: { id: string; name: string } | null
-  generationProfile: {
-    questionType: 'single_choice' | 'multiple_choice'
-    difficulty: number
-    knowledgePoint: {
-      topicId: string
-      name: string
-      importance: number
-      javaVersions: string[]
-      applicableVersions?: string[]
-      sourceReferences?: Array<Record<string, unknown>>
-      referenceLibraryIds?: string[]
-      keywords: string[]
-      sourceRefs: string[]
-    }
-  } | null
-  details: Record<string, unknown> | null
-}
-
-export interface Attempt {
-  attemptId: string
-  assignmentId: string
-  selectedOptionIds: string[]
-  correctOptionIds: string[]
-  correct: boolean
-  score: number
-  explanation: {
-    conclusion?: string
-    optionAnalysis?: Array<{ optionId: string; correct: boolean; analysis: string }>
-    mechanism?: string[]
-    pitfalls?: string[]
-    versionNotes?: string[]
-  }
-  sources: Array<{ title?: string; url?: string }>
-  answeredAt: string
-}
-
-export interface RejectedGeneratedQuestion {
-  assignmentId: string
-  questionId: string
-  sessionId: string
-  rejected: boolean
-  physicallyDeleted: boolean
-  newItemAllowanceRestored: boolean
-}
-
-export interface KnowledgeDomain {
-  id: string
-  name: string
-  description: string
-  originType: 'local_reference' | 'ai_dialogue' | 'legacy'
-  rootTopicCount: number
-  topicCount: number
-  activeQuestionCount: number
-  createdAt: string
-  updatedAt: string
-}
-
-export interface KnowledgeTopicNode {
-  id: string
-  domainId: string
-  parentId: string | null
-  name: string
-  description: string
-  kind: string
-  importance: number
-  sortOrder: number
-  keywords: string[]
-  sourceRefs: string[]
-  childCount: number
-  activeQuestionCount: number
-  masteryScore: number | null
-  training: TopicTraining
-  children: KnowledgeTopicNode[]
-}
-
-export interface TopicTraining {
-  status: 'untrained' | 'accumulating' | 'needs_work' | 'strengthening' | 'strong' | null
-  attemptCount: number
-  dueCount: number
-  overdueCount: number
-  statusCounts: Record<string, number>
-}
-
-export interface QuestionSummary {
-  status: 'active' | 'deleted'
-  deletedAt: string | null
-  deletionReason: string | null
-  id: string
-  domainId: string
-  version: number
-  type: 'single_choice' | 'multiple_choice'
-  title: string
-  stem: string
-  topicIds: string[]
-  difficulty: number
-  sources: Array<{ title?: string; url?: string; accessedAt?: string }>
-  attemptCount: number
-  correctCount: number
-  wrongCount: number
-  lastAnsweredAt: string | null
-  nextReviewAt: string | null
-  createdAt: string
-}
-
-export interface QuestionPage {
-  items: QuestionSummary[]
-  total: number
-  nextCursor: string | null
-}
-
-export interface QuestionAttemptSummary {
-  question: QuestionDetail['question']
-  id: string
-  questionVersion: number
-  selectedOptionIds: string[]
-  correct: boolean
-  score: 0 | 100
-  answeredAt: string
-}
-
-export interface QuestionDetail {
-  summary: QuestionSummary
-  answerVisible: boolean
-  question: Question & {
-    correctOptionIds?: string[]
-    explanation?: Attempt['explanation']
-    sources?: Array<{ title?: string; url?: string; accessedAt?: string }>
-  }
-  attempts: QuestionAttemptSummary[]
-}
-
-export interface QuestionLifecycleResult {
-  questionId: string
-  version: number
-  status: 'active' | 'deleted'
-  cancelledAssignmentCount: number
-}
-
-export interface KnowledgeCatalogTree {
-  domain: KnowledgeDomain
-  roots: KnowledgeTopicNode[]
-}
-
-export interface KnowledgeTopicSearchResult {
-  id: string
-  domainId: string
-  domainName: string
-  parentId: string | null
-  name: string
-  description: string
-  ancestorPath: string[]
-  keywords: string[]
-  activeQuestionCount: number
-  masteryScore: number | null
-}
-
-export interface KnowledgeTopicSearchResponse {
-  items: KnowledgeTopicSearchResult[]
-  total: number
-  nextCursor: string | null
-}
-
-export interface KnowledgeTopicDetail extends Omit<KnowledgeTopicNode, 'children'> {
-  domainName: string
-  ancestorPath: string[]
-  children: KnowledgeTopicNode[]
-  relations: Array<Record<string, unknown>>
-  sources: Array<Record<string, unknown>>
-  createdAt: string
-  updatedAt: string
-}
+export type KnowledgeDomain = Schemas['KnowledgeDomain']
+export type TopicTraining = Schemas['TopicTraining']
+export type KnowledgeTopicNode = Schemas['KnowledgeTopicNode']
+export type KnowledgeCatalogTree = Schemas['KnowledgeCatalogTree']
+export type KnowledgeTopicSearchResult = Schemas['KnowledgeTopicSearchResult']
+export type KnowledgeTopicSearchResponse = Schemas['KnowledgeTopicSearchResponse']
+export type KnowledgeTopicDetail = Schemas['KnowledgeTopicDetail']

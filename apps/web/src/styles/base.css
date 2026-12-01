@@ -172,6 +172,7 @@ button { border: 0; }
 .codex-setup-guide h3 { font-size: 15px; }
 .codex-setup-guide code { display: block; overflow-x: auto; margin-top: 8px; padding: 11px 13px; border-radius: 12px; color: #e8f3ff; background: #17191d; font-size: 12px; white-space: nowrap; }
 .codex-setup-guide p { margin-top: 9px; color: var(--mindtrain-muted); font-size: 12px; line-height: 1.6; }
+.codex-setup-guide .codex-setup-note code { display: inline; margin: 0; padding: 1px 5px; border-radius: 6px; color: var(--mindtrain-text); background: rgba(23,23,23,.06); white-space: normal; }
 .codex-first-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
 .question-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 30px; }
 .question-card h1 { max-width: 760px; font-size: clamp(28px,4vw,43px); line-height: 1.25; }
@@ -274,6 +275,7 @@ th { color: var(--mindtrain-muted); font-size: 11px; letter-spacing: .05em; text
 .question-row strong, .question-row em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .question-row em { color: var(--mindtrain-muted); font-size: 13px; font-style: normal; }
 .question-row small { color: var(--mindtrain-muted); white-space: nowrap; }
+.question-load-more { justify-self: center; margin-top: 6px; }
 .question-detail h2 { margin: 5px 0 10px; }
 .question-detail > p:not(.card-kicker) { line-height: 1.65; }
 .question-detail-options { display: grid; gap: 8px; padding: 0; list-style: none; }

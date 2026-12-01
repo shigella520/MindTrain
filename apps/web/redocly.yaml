@@ -1,0 +1,8 @@
+# Validates contracts/openapi/trainer-core.yaml (run via `pnpm lint:api`).
+extends:
+  - recommended
+rules:
+  # Operations are documented through operationId and description; summaries are not required.
+  operation-summary: off
+  tag-description: off
+  info-license: off
