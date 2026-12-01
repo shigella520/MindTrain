@@ -1,0 +1,714 @@
+[
+  {
+    "name": "create_training_session",
+    "description": "Create a MindTrain training session for exactly one training domain.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "domainId": {
+          "type": "string",
+          "description": "Optional training domain ID; required when multiple domains exist"
+        },
+        "schedulerProvider": {
+          "type": "string",
+          "description": "Scheduler provider ID; weighted is displayed to users as 加权调度",
+          "enum": [
+            "weighted"
+          ]
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_next_assignment",
+    "description": "Get the next safe-to-display question or a structured generationProfile.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Active session ID",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "submit_choice_answer",
+    "description": "Submit a formal choice answer and receive deterministic grading.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assignmentId": {
+          "type": "string",
+          "description": "Pending assignment ID",
+          "minLength": 1
+        },
+        "answer": {
+          "type": "string",
+          "description": "The user's unmodified answer text",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "assignmentId",
+        "answer"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "reject_generated_question",
+    "description": "Reject an unanswered AI-generated question, physically delete it, restore its new-item allowance, and request a replacement next.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assignmentId": {
+          "type": "string",
+          "description": "Pending generated assignment ID",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "assignmentId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "record_interaction",
+    "description": "Record a clarification, hint request, challenge or follow-up without consuming the question.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Active session ID",
+          "minLength": 1
+        },
+        "assignmentId": {
+          "type": "string",
+          "description": "Related assignment ID"
+        },
+        "eventType": {
+          "type": "string",
+          "description": "Interaction type; defaults to clarification_question",
+          "enum": [
+            "clarification_question",
+            "hint_requested",
+            "answer_challenge",
+            "explanation_followup"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "description": "Interaction text",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "description": "Model identifier when known"
+        },
+        "promptVersion": {
+          "type": "string",
+          "description": "Prompt version when known"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "sessionId",
+        "content"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "create_candidate_question",
+    "description": "Validate and save a candidate matching the issued generationProfile for its owning session only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Owning active session ID",
+          "minLength": 1
+        },
+        "topicId": {
+          "type": "string",
+          "description": "Requested topic ID",
+          "minLength": 1
+        },
+        "question": {
+          "type": "object",
+          "description": "Complete candidate question object"
+        },
+        "attemptType": {
+          "type": "string",
+          "description": "Defaults to main; use follow_up only for a deeper training question",
+          "enum": [
+            "main",
+            "follow_up"
+          ]
+        },
+        "parentAttemptId": {
+          "type": "string",
+          "description": "Graded parent attempt ID; required when attemptType is follow_up"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "sessionId",
+        "topicId",
+        "question"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "revise_saved_question",
+    "description": "Create an immutable next version of an active saved question after explicit user approval.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "description": "Active saved question ID",
+          "minLength": 1
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "description": "Current question version returned by revision context; prevents stale overwrites",
+          "minimum": 1
+        },
+        "changes": {
+          "type": "object",
+          "description": "Only changed fields, such as title, stem, options, explanation or sources"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Concise reason for the revision audit log",
+          "minLength": 1
+        },
+        "sourceAssignmentId": {
+          "type": "string",
+          "description": "Assignment that exposed the issue when available"
+        },
+        "applyToPendingAssignment": {
+          "type": "boolean",
+          "description": "Rebind that pending assignment to the new version atomically"
+        },
+        "model": {
+          "type": "string",
+          "description": "Model identifier when known"
+        },
+        "promptVersion": {
+          "type": "string",
+          "description": "Prompt version when known"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "questionId",
+        "expectedVersion",
+        "changes",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_question_revision_context",
+    "description": "Read authoritative current saved question content and status before or after answering, for maintenance or conflict recovery.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "description": "Saved question ID",
+          "minLength": 1
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "description": "Optional expected current version; omit it for conflict recovery",
+          "minimum": 1
+        },
+        "assignmentId": {
+          "type": "string",
+          "description": "Optional source assignment ID, including an answered or older-version assignment"
+        }
+      },
+      "required": [
+        "questionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "delete_saved_question",
+    "description": "Soft-delete a saved question on explicit user request; preserve learning history and cancel pending assignments.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "description": "Saved question ID",
+          "minLength": 1
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "description": "Current question version",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "description": "User's reason for deletion",
+          "minLength": 1
+        },
+        "sourceAssignmentId": {
+          "type": "string",
+          "description": "Optional source assignment ID"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "questionId",
+        "expectedVersion",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "restore_saved_question",
+    "description": "Restore a deleted saved question with its existing review progress; cancelled assignments stay cancelled.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "description": "Deleted question ID",
+          "minLength": 1
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "description": "Current question version",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional user reason for the restore audit log"
+        },
+        "sourceAssignmentId": {
+          "type": "string",
+          "description": "Optional source assignment ID"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "questionId",
+        "expectedVersion"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "finish_training_session",
+    "description": "Finish a session and persist its summary.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Session ID",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_learning_report",
+    "description": "Get live daily progress, review and new-item counts, scheduler status, content inventory, and mastery classifications.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_scheduler_backlog",
+    "description": "Get due backlog and current new-item allowance.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "domainId": {
+          "type": "string",
+          "description": "Optional training domain filter"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_knowledge_domains",
+    "description": "List the authenticated user's training domains and catalog coverage; the domains are returned in structuredContent.items.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Optional domain name or description filter"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_knowledge_catalog_tree",
+    "description": "Get all root knowledge points and descendants for one domain.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "domainId": {
+          "type": "string",
+          "description": "Knowledge domain ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "domainId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_knowledge_topics",
+    "description": "Search knowledge points and return their domain and ancestor path.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Topic name, description or keyword query",
+          "minLength": 1
+        },
+        "domainId": {
+          "type": "string",
+          "description": "Optional domain filter"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Optional page size from 1 to 100; defaults to 20",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Optional cursor returned by a prior search"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_knowledge_topic",
+    "description": "Get one knowledge point with children, relations, sources and coverage.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "topicId": {
+          "type": "string",
+          "description": "Knowledge point ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "topicId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "preview_training_domain",
+    "description": "Validate and save an immutable training-domain draft from local references or AI dialogue without changing active data.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "originType": {
+          "type": "string",
+          "description": "Draft origin; local_reference requires libraryId",
+          "enum": [
+            "local_reference",
+            "ai_dialogue"
+          ]
+        },
+        "libraryId": {
+          "type": "string",
+          "description": "Required only for local_reference; never send an absolute path"
+        },
+        "context": {
+          "type": "object",
+          "description": "Learning goal, audience, scope, model and prompt version metadata"
+        },
+        "proposal": {
+          "type": "object",
+          "description": "Exactly one domain target with topics, relations and source metadata"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "originType",
+        "proposal"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_training_domain_draft",
+    "description": "Get a training-domain draft, validation, warnings and persistence diff.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draftId": {
+          "type": "string",
+          "description": "Training-domain draft ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "draftId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "confirm_training_domain",
+    "description": "Save and enable a complete draft after explicit user confirmation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draftId": {
+          "type": "string",
+          "description": "Training-domain draft ID",
+          "minLength": 1
+        },
+        "proposalHash": {
+          "type": "string",
+          "description": "Exact lowercase hex SHA-256 proposalHash returned by preview",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "draftId",
+        "proposalHash"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "discard_training_domain_draft",
+    "description": "Discard a draft without changing active catalog data.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draftId": {
+          "type": "string",
+          "description": "Training-domain draft ID",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "draftId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "preview_knowledge_catalog_import",
+    "description": "Compatibility alias for preview_training_domain for local-reference clients.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "libraryId": {
+          "type": "string",
+          "description": "Local reference library ID; never send an absolute path",
+          "minLength": 1
+        },
+        "proposal": {
+          "type": "object",
+          "description": "Domains, topics, relations and source metadata proposal"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "libraryId",
+        "proposal"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_knowledge_catalog_import",
+    "description": "Get a training-domain preview, validation result and persistence diff.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "importId": {
+          "type": "string",
+          "description": "Catalog import ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "importId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "apply_knowledge_catalog_import",
+    "description": "Save and enable a previously previewed training domain after explicit user confirmation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "importId": {
+          "type": "string",
+          "description": "Catalog import ID",
+          "minLength": 1
+        },
+        "proposalHash": {
+          "type": "string",
+          "description": "Exact lowercase hex SHA-256 proposalHash returned by preview",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "importId",
+        "proposalHash"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "reject_knowledge_catalog_import",
+    "description": "Discard a training-domain proposal without changing active data.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "importId": {
+          "type": "string",
+          "description": "Catalog import ID",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "importId"
+      ],
+      "additionalProperties": false
+    }
+  }
+]
