@@ -10,10 +10,11 @@ Use the bundled MindTrain bridge as the only application data interface. Do not 
 ## Configure first use
 
 1. Call `get_mindtrain_configuration` before the first training action in a task.
-2. When `configured` is false, explain that MindTrain needs the private Trainer MCP URL and the deployment's single-user Bootstrap Token.
-3. Ask for the full HTTPS MCP URL. Ask for the Token only when the user is willing to provide it in the current private conversation; otherwise direct them to run `python3 scripts/mindtrain_mcp_bridge.py --configure` from the installed plugin directory.
-4. Call `configure_mindtrain_instance` with the URL and Token. Never repeat, display, summarize, or persist the Token anywhere except through that configuration tool.
-5. Inspect the returned `compatibility`. Continue only when its status is `compatible` or `compatible_version_difference`. For a compatible version difference, briefly recommend synchronizing Plugin and server versions without blocking the requested work. For `incompatible_or_unavailable` or a version/contract error, stop remote operations, show the sanitized upgrade guidance, and do not retry training tools until the user updates the indicated component and opens a new task.
+2. When `configured` is false, explain that MindTrain needs the private Trainer MCP URL and the deployment's single-user Bootstrap Token, and that the Token should never be typed into the conversation.
+3. Preferred path: ask the user to run `python3 scripts/mindtrain_mcp_bridge.py --configure` in a terminal from the installed plugin directory. It prompts for the URL and reads the Token with hidden input. When they say it finished, call `get_mindtrain_configuration` again.
+4. Alternative without a terminal prompt: ask only for the full HTTPS MCP URL and where the Token is stored, then call `configure_mindtrain_instance` with `url` plus either `tokenEnv` (the name of an environment variable visible to Codex) or `tokenFile` (a local file containing only the Token). Never ask the user to paste the Token into the conversation. Use the legacy `token` argument only if the user has already pasted it unprompted, and then relay the returned rotation `warning`.
+5. Never repeat, display, summarize, or persist the Token anywhere except through the bridge.
+6. Inspect the returned `compatibility`. Continue only when its status is `compatible` or `compatible_version_difference`. For a compatible version difference, briefly recommend synchronizing Plugin and server versions without blocking the requested work. For `incompatible_or_unavailable` or a version/contract error, stop remote operations, show the sanitized upgrade guidance, and do not retry training tools until the user updates the indicated component and opens a new task.
 
 The bridge saves configuration outside the repository with user-only file permissions. Never put the private URL or Token into Skill files, Git configuration, examples, or commits.
 
@@ -31,7 +32,7 @@ Never call `confirm_training_domain` until the user has seen the complete traini
 
 ## Run training
 
-1. Call `list_knowledge_domains` before starting. Resolve a user-named domain and pass its exact ID. When exactly one domain exists, use it automatically. When none exist, guide the user through domain creation. When multiple exist and the user did not choose one, ask them to choose; never select the first domain silently.
+1. Call `list_knowledge_domains` before starting; the domains are in `structuredContent.items`. Resolve a user-named domain and pass its exact ID. When exactly one domain exists, use it automatically. When none exist, guide the user through domain creation. When multiple exist and the user did not choose one, ask them to choose; never select the first domain silently.
 2. Call `create_training_session` with the resolved `domainId`; Core always uses the application-configured `questionCount`. Use provider ID `weighted`, displayed to users as `加权调度`. One session trains exactly one domain.
 3. Call `get_next_assignment`.
 4. When it returns `assignment`, show only the stem and A-D options. Use exactly: `请回复选项字母，可用逗号分隔。`
@@ -84,6 +85,8 @@ For a deeper training question, generate another four-option question on the sam
 When the user asks for a learning report, call `get_learning_report`. Lead with `todayCompletedMainQuestions` / `dailyTarget`, `todayAccuracy`, `todayReviewCompleted`, `todayNewItemsIntroduced`, the due backlog, and `schedulerStatus`; these are the live daily snapshot. Treat `newBudget` as a per-session policy limit and never present `newItemAllowance` as a daily remaining quota. Then present `weakTopics` as 待加强 and `strongTopics` as 擅长, including their domain, topic path, mastery score, and correct/wrong counts. Report `insufficientEvidenceTopicCount` separately as 数据积累中; never label those topics weak or strong before they meet the server-defined sample threshold.
 
 ## Recover safely
+
+Tool failures return `isError: true` with `structuredContent.error`. Training Core errors include `httpStatus`, a stable `code` (the status names below), and `message`. `code: invalid_arguments` lists correctable problems in `details`: fix the arguments and call again without retrying blindly.
 
 - On a Plugin/server version or contract mismatch, do not bypass the check. Ask the user to upgrade or reinstall the MindTrain Plugin, upgrade the deployed services when indicated, and open a new Codex task so the updated Plugin is loaded.
 - On `configuration_required`, return to the first-use configuration flow.
