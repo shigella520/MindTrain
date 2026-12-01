@@ -71,6 +71,6 @@ describe('TrainingView', () => {
     expect(options[0].attributes('aria-label')).toBe('选项 A：Alpha')
     await options[1].trigger('click')
     expect(options.map(option => option.attributes('aria-pressed'))).toEqual(['false', 'true'])
-    expect(wrapper.text()).toContain('请回复选项字母，可用逗号分隔')
+    expect(wrapper.text()).toContain('点击选项作答，确认后提交')
   })
 })

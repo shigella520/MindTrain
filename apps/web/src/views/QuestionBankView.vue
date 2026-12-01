@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BookOpen, CheckCircle2, EyeOff, FileQuestion, Search, XCircle } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowLeft, BookOpen, CheckCircle2, EyeOff, FileQuestion, Search, XCircle } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import { coreApi, CoreApiError } from '../services/core'
 import { useConfigStore } from '../stores/config'
 import type { KnowledgeDomain, QuestionDetail, QuestionSummary } from '../types/api'
 
 const PAGE_SIZE = 50
+// Matches the single-column breakpoint in base.css, where the detail becomes a full-screen sheet.
+const NARROW_QUERY = '(max-width: 1180px)'
 
 const config = useConfigStore()
 const route = useRoute()
@@ -34,6 +36,25 @@ let timer: number | undefined
 // Only the latest list request may update the page; older responses are aborted and ignored.
 let requestSeq = 0
 let inFlight: AbortController | undefined
+const detailPanel = ref<HTMLElement | null>(null)
+const narrowLayout = ref(false)
+let narrowMedia: MediaQueryList | undefined
+const sheetOpen = computed(() => narrowLayout.value && selected.value !== null)
+
+function syncNarrowLayout() { narrowLayout.value = narrowMedia?.matches ?? false }
+
+// Each open/close bumps this so a slow detail response cannot reopen a closed or replaced question.
+let detailSeq = 0
+
+function closeDetail() {
+  detailSeq++
+  selected.value = null
+  confirmingDelete.value = false
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && sheetOpen.value) closeDetail()
+}
 
 const listTitle = computed(() => learningState.value === 'all' ? '全部题目' : learningState.value === 'unseen' ? '未学习题目' : '已学习题目')
 const emptyCopy = computed(() => `没有符合条件的${listTitle.value}`)
@@ -96,8 +117,18 @@ async function loadDomains() {
 async function openQuestion(id: string) {
   confirmingDelete.value = false
   error.value = ''
-  try { selected.value = await coreApi.question(id) }
-  catch (cause) { error.value = cause instanceof CoreApiError ? cause.message : '题目详情读取失败' }
+  const seq = ++detailSeq
+  try {
+    const detail = await coreApi.question(id)
+    if (seq !== detailSeq) return
+    selected.value = detail
+    await nextTick()
+    // Show each newly opened question from its top, whether in the sticky panel or the mobile sheet.
+    if (detailPanel.value) detailPanel.value.scrollTop = 0
+    if (sheetOpen.value) detailPanel.value?.focus()
+  } catch (cause) {
+    if (seq === detailSeq) error.value = cause instanceof CoreApiError ? cause.message : '题目详情读取失败'
+  }
 }
 
 async function maintainQuestion(remove: boolean) {
@@ -130,12 +161,21 @@ watch([domainId, topicId, type, learningState, result, questionStatus], () => {
   confirmingDelete.value = false
   void load()
 })
+// Keep the page behind the mobile detail sheet from scrolling.
+watch(sheetOpen, (open) => { document.documentElement.classList.toggle('sheet-open', open) })
 watch(query, () => { window.clearTimeout(timer); timer = window.setTimeout(() => void load(), 180) })
 onMounted(async () => {
+  narrowMedia = window.matchMedia?.(NARROW_QUERY)
+  syncNarrowLayout()
+  narrowMedia?.addEventListener?.('change', syncNarrowLayout)
+  window.addEventListener('keydown', onKeydown)
   if (!config.configured) return
   await Promise.all([loadDomains(), load()])
 })
 onBeforeUnmount(() => {
+  narrowMedia?.removeEventListener?.('change', syncNarrowLayout)
+  window.removeEventListener('keydown', onKeydown)
+  document.documentElement.classList.remove('sheet-open')
   window.clearTimeout(timer)
   inFlight?.abort()
 })
@@ -178,8 +218,17 @@ onBeforeUnmount(() => {
             </button>
           </template>
         </div>
-        <aside class="question-detail content-card">
+        <aside
+          ref="detailPanel"
+          class="question-detail content-card"
+          :class="{ open: selected }"
+          :role="sheetOpen ? 'dialog' : undefined"
+          :aria-modal="sheetOpen ? 'true' : undefined"
+          :aria-label="sheetOpen ? '题目详情' : undefined"
+          tabindex="-1"
+        >
           <template v-if="selected">
+            <button type="button" class="button ghost question-detail-close" @click="closeDetail"><ArrowLeft :size="16" />返回列表</button>
             <div class="topic-section">
               <p v-if="selected.summary.status === 'deleted'">已删除 · {{ formatDate(selected.summary.deletedAt) }} · {{ selected.summary.deletionReason }}</p>
               <button v-if="selected.summary.status === 'deleted'" class="button secondary" :disabled="maintaining" @click="maintainQuestion(false)">恢复题目</button>

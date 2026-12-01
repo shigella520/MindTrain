@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { initialTrainingDomainId } from '../src/domain/trainingDomains'
 import type { KnowledgeDomain } from '../src/types/api'
 
-function domain(id: string): KnowledgeDomain {
+function domain(id: string, activeQuestionCount = 0): KnowledgeDomain {
   return {
     id,
     name: id,
@@ -10,7 +10,7 @@ function domain(id: string): KnowledgeDomain {
     originType: 'ai_dialogue',
     rootTopicCount: 1,
     topicCount: 1,
-    activeQuestionCount: 0,
+    activeQuestionCount,
     createdAt: '',
     updatedAt: '',
   }
@@ -27,5 +27,13 @@ describe('training domain selection', () => {
 
   it('requires an explicit choice when multiple domains exist', () => {
     expect(initialTrainingDomainId([domain('first'), domain('second')])).toBe('')
+  })
+
+  it('selects the only domain that has questions', () => {
+    expect(initialTrainingDomainId([domain('empty'), domain('java', 67)])).toBe('java')
+  })
+
+  it('requires a choice when several domains have questions', () => {
+    expect(initialTrainingDomainId([domain('a', 3), domain('b', 5)])).toBe('')
   })
 })
