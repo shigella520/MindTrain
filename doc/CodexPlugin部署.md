@@ -24,6 +24,8 @@ Codex
 ```dotenv
 POSTGRES_PASSWORD=<random-database-password>
 MINDTRAIN_BOOTSTRAP_TOKEN=<random-single-user-token>
+# 可选：Codex 专用的 MCP 令牌，留空则复用 Bootstrap Token
+MINDTRAIN_MCP_ACCESS_TOKEN=
 ```
 
 启动：
@@ -43,10 +45,10 @@ https://mindtrain.example.com/mcp -> http://127.0.0.1:8787/mcp
 Trainer MCP 的 `/mcp` 要求：
 
 ```http
-Authorization: Bearer <MINDTRAIN_BOOTSTRAP_TOKEN>
+Authorization: Bearer <MINDTRAIN_MCP_ACCESS_TOKEN，未设置时为 MINDTRAIN_BOOTSTRAP_TOKEN>
 ```
 
-该部署模型只有一个用户，因此不引入注册、OAuth 或多租户权限体系。Bootstrap Token 同时用作 Core Token 和 MCP Access Token。
+该部署模型只有一个用户，因此不引入注册、OAuth 或多租户权限体系。默认情况下 Bootstrap Token 同时用作 Core Token 和 MCP Access Token；设置 `MINDTRAIN_MCP_ACCESS_TOKEN` 后，Codex 使用独立的 MCP 令牌，Web 和 Trainer MCP → Core 仍使用 Bootstrap Token。
 
 ## 3. 添加 Marketplace
 
@@ -89,7 +91,7 @@ $mindtrain Configure my private MindTrain instance.
 Skill 调用 `get_mindtrain_configuration` 检查本地状态。未配置时，用户提供：
 
 - 完整 MCP URL，例如 `https://mindtrain.example.com/mcp`。
-- 服务端 `.env` 中的 `MINDTRAIN_BOOTSTRAP_TOKEN`。
+- 服务端 `.env` 中的 `MINDTRAIN_MCP_ACCESS_TOKEN`；未设置时为 `MINDTRAIN_BOOTSTRAP_TOKEN`。
 
 `configure_mindtrain_instance` 会先请求远端 `initialize`。只有 URL、Token 和服务身份验证全部通过后才写入：
 
