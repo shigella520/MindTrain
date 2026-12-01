@@ -1,7 +1,7 @@
 import { UNAUTHORIZED_MESSAGE, useConfigStore } from '../stores/config'
 import { DEFAULT_SCHEDULER_PROVIDER_ID } from '../domain/schedulers'
 import type { QuestionLifecycleResult } from '../types/api'
-import type { Attempt, Backlog, KnowledgeCatalogTree, KnowledgeDomain, KnowledgeTopicDetail, KnowledgeTopicSearchResponse, NextAssignment, Overview, QuestionDetail, QuestionPage, RejectedGeneratedQuestion, Session, TrainingSettings } from '../types/api'
+import type { Attempt, Backlog, KnowledgeCatalogTree, KnowledgeDomain, KnowledgeTopicDetail, KnowledgeTopicSearchResponse, NextAssignment, Overview, QuestionDetail, QuestionPage, RejectedGeneratedQuestion, Session, TrainingSettings, UpdateTrainingSettings } from '../types/api'
 
 export class CoreApiError extends Error {
   constructor(
@@ -70,7 +70,7 @@ export const coreApi = {
   finishSession: (sessionId: string) =>
     post<Session>(`/sessions/${encodeURIComponent(sessionId)}/finish`, undefined, 'finish'),
   trainingSettings: () => request<TrainingSettings>('/settings/training'),
-  updateTrainingSettings: (settings: Omit<TrainingSettings, 'reviewBudget' | 'updatedAt' | 'updatedBy'>) =>
+  updateTrainingSettings: (settings: UpdateTrainingSettings) =>
     request<TrainingSettings>('/settings/training', {
       method: 'PUT',
       headers: { 'Idempotency-Key': idempotencyKey('training-settings') },
