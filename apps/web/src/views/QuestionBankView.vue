@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, BookOpen, CheckCircle2, EyeOff, FileQuestion, Search, XCircle } from '@lucide/vue'
+import { ArrowLeft, BookOpen, CheckCircle2, EyeOff, FileQuestion, Search, SlidersHorizontal, XCircle } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import { coreApi, CoreApiError } from '../services/core'
 import { useConfigStore } from '../stores/config'
-import type { KnowledgeDomain, QuestionDetail, QuestionSummary } from '../types/api'
+import type { KnowledgeDomain, KnowledgeTopicNode, QuestionDetail, QuestionSummary } from '../types/api'
 
 const PAGE_SIZE = 50
 // Matches the single-column breakpoint in base.css, where the detail becomes a full-screen sheet.
@@ -22,7 +22,7 @@ const loading = ref(false)
 const loadingMore = ref(false)
 const error = ref('')
 const query = ref('')
-const domainId = ref('')
+const domainId = ref(typeof route.query.domainId === 'string' ? route.query.domainId : '')
 const topicId = ref(typeof route.query.topicId === 'string' ? route.query.topicId : '')
 const type = ref('')
 const learningState = ref(typeof route.query.learningState === 'string' ? route.query.learningState : 'learned')
@@ -32,6 +32,8 @@ const maintaining = ref(false)
 const confirmingDelete = ref(false)
 const deletionReason = ref('不再需要训练这道题')
 const notice = ref('')
+const topicTree = ref<KnowledgeTopicNode[]>([])
+const filtersOpen = ref(false)
 let timer: number | undefined
 // Only the latest list request may update the page; older responses are aborted and ignored.
 let requestSeq = 0
@@ -54,6 +56,36 @@ function closeDetail() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && sheetOpen.value) closeDetail()
+}
+
+// Topics with questions in the chosen domain, indented by depth for the knowledge-point picker.
+const topicOptions = computed(() => {
+  const options: { id: string; label: string }[] = []
+  const walk = (nodes: KnowledgeTopicNode[], depth: number) => {
+    for (const node of nodes) {
+      if (!node.activeQuestionCount) continue
+      options.push({ id: node.id, label: `${'　'.repeat(depth)}${node.name}（${node.activeQuestionCount}）` })
+      walk(node.children, depth + 1)
+    }
+  }
+  walk(topicTree.value, 0)
+  return options
+})
+const topicOutsideTree = computed(() => !!topicId.value && !topicOptions.value.some(option => option.id === topicId.value))
+const activeFilterCount = computed(() => [
+  questionStatus.value !== 'active', !!domainId.value, !!topicId.value, !!type.value,
+  learningState.value !== 'learned', !!result.value,
+].filter(Boolean).length)
+
+async function loadTopicTree() {
+  const id = domainId.value
+  if (!id) { topicTree.value = []; return }
+  try {
+    const tree = await coreApi.knowledgeCatalogTree(id)
+    if (id === domainId.value) topicTree.value = tree.roots
+  } catch {
+    if (id === domainId.value) topicTree.value = []
+  }
 }
 
 const listTitle = computed(() => learningState.value === 'all' ? '全部题目' : learningState.value === 'unseen' ? '未学习题目' : '已学习题目')
@@ -157,6 +189,11 @@ function formatDate(value: string | null) {
   return value ? new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) : '—'
 }
 
+watch(domainId, (next, previous) => {
+  // A topic belongs to one domain; switching domains clears it (an initial ?topicId= link is kept).
+  if (previous !== undefined && next !== previous) topicId.value = ''
+  void loadTopicTree()
+})
 watch([domainId, topicId, type, learningState, result, questionStatus], () => {
   confirmingDelete.value = false
   void load()
@@ -170,7 +207,7 @@ onMounted(async () => {
   narrowMedia?.addEventListener?.('change', syncNarrowLayout)
   window.addEventListener('keydown', onKeydown)
   if (!config.configured) return
-  await Promise.all([loadDomains(), load()])
+  await Promise.all([loadDomains(), load(), loadTopicTree()])
 })
 onBeforeUnmount(() => {
   narrowMedia?.removeEventListener?.('change', syncNarrowLayout)
@@ -184,21 +221,42 @@ onBeforeUnmount(() => {
 <template>
   <main class="question-bank-page page-container">
     <header class="catalog-heading">
-      <div><p class="eyebrow">QUESTION BANK</p><h1>题库</h1><p>浏览、删除或恢复题目；内容修改通过 Codex 完成，未学习题目不会提前显示答案。</p></div>
+      <div><h1>题库</h1><p>浏览、删除或恢复题目；内容修改通过 Codex 完成，未学习题目不会提前显示答案。</p></div>
     </header>
     <section v-if="!config.configured" class="catalog-empty content-card">
       <FileQuestion :size="42" /><h2>先连接你的私人实例</h2><p>题库始终需要 Bootstrap Token，即使实例开放了匿名统计看板。</p>
       <RouterLink class="button primary" to="/settings">配置实例</RouterLink>
     </section>
     <template v-else>
-      <section class="question-filters content-card">
-        <select v-model="questionStatus" aria-label="题目状态"><option value="active">正常</option><option value="deleted">已删除</option></select>
-        <label class="catalog-search"><Search :size="16" /><input v-model="query" placeholder="搜索题目标题或题干" /></label>
-        <select v-model="domainId"><option value="">全部领域</option><option v-for="domain in domains" :key="domain.id" :value="domain.id">{{ domain.name }}</option></select>
-        <input v-model="topicId" placeholder="知识点 ID" />
-        <select v-model="type"><option value="">全部题型</option><option value="single_choice">单选题</option><option value="multiple_choice">多选题</option></select>
-        <select v-model="learningState" aria-label="学习状态"><option value="all">全部学习状态</option><option value="learned">已学习</option><option value="unseen">未学习</option></select>
-        <select v-model="result" :disabled="learningState === 'unseen'"><option value="">最近结果不限</option><option value="correct">最近答对</option><option value="wrong">最近答错</option></select>
+      <section class="question-filters content-card" :class="{ open: filtersOpen }">
+        <div class="question-filter-search">
+          <label class="catalog-search"><Search :size="16" /><input v-model="query" placeholder="搜索题目标题或题干" aria-label="搜索题目" /></label>
+          <button type="button" class="button ghost question-filter-toggle" :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">
+            <SlidersHorizontal :size="16" />筛选<span v-if="activeFilterCount" class="filter-count">{{ activeFilterCount }}</span>
+          </button>
+        </div>
+        <label class="filter-field"><span>领域</span>
+          <select v-model="domainId"><option value="">全部领域</option><option v-for="domain in domains" :key="domain.id" :value="domain.id">{{ domain.name }}</option></select>
+        </label>
+        <label class="filter-field"><span>知识点</span>
+          <select v-model="topicId" :disabled="!domainId && !topicId">
+            <option value="">{{ domainId ? '全部知识点' : '先选择领域' }}</option>
+            <option v-if="topicOutsideTree" :value="topicId">{{ topicId }}</option>
+            <option v-for="option in topicOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+          </select>
+        </label>
+        <label class="filter-field"><span>题型</span>
+          <select v-model="type"><option value="">全部题型</option><option value="single_choice">单选题</option><option value="multiple_choice">多选题</option></select>
+        </label>
+        <label class="filter-field"><span>学习状态</span>
+          <select v-model="learningState"><option value="all">全部</option><option value="learned">已学习</option><option value="unseen">未学习</option></select>
+        </label>
+        <label class="filter-field"><span>最近结果</span>
+          <select v-model="result" :disabled="learningState === 'unseen'"><option value="">不限</option><option value="correct">最近答对</option><option value="wrong">最近答错</option></select>
+        </label>
+        <label class="filter-field"><span>题目状态</span>
+          <select v-model="questionStatus" aria-label="题目状态"><option value="active">正常</option><option value="deleted">已删除</option></select>
+        </label>
       </section>
       <p v-if="domainError" class="error-banner" role="alert">{{ domainError }}</p>
       <p v-if="error" class="error-banner" role="alert">{{ error }}</p>
@@ -239,7 +297,7 @@ onBeforeUnmount(() => {
                 <div><button class="button secondary" :disabled="maintaining" @click="confirmingDelete = false">取消</button><button class="button primary" :disabled="maintaining || !deletionReason.trim()" @click="maintainQuestion(true)">确认删除</button></div>
               </div>
             </div>
-            <p class="card-kicker">QUESTION DETAIL · V{{ selected.summary.version }}</p><h2>{{ selected.summary.title }}</h2><p>{{ selected.summary.stem }}</p>
+            <p class="card-kicker">题目详情 · V{{ selected.summary.version }}</p><h2>{{ selected.summary.title }}</h2><p>{{ selected.summary.stem }}</p>
             <ol class="question-detail-options"><li v-for="option in selected.question.options" :key="option.id"><strong>{{ option.id }}</strong>{{ option.text }}</li></ol>
             <div v-if="selected.answerVisible" class="answer-disclosure"><CheckCircle2 :size="18" /><strong>当前版本答案：{{ selected.question.correctOptionIds?.join('、') }}</strong><p>{{ selected.question.explanation?.conclusion }}</p></div>
             <div v-else class="answer-hidden"><EyeOff :size="18" /><span>当前版本尚未作答，答案与解析已隐藏。</span></div>

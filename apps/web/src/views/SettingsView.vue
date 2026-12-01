@@ -37,7 +37,7 @@ function clear() {
   <main class="settings-page page-container narrow-page">
     <section class="settings-card reveal">
       <div class="settings-head">
-        <div><p class="eyebrow">PRIVATE INSTANCE</p><h1>连接你的 MindTrain</h1><p>Web 通过 Training Core REST API 读取看板并提交训练结果。</p></div>
+        <div><p class="eyebrow">私有实例</p><h1>连接你的 MindTrain</h1><p>Web 通过 Training Core REST API 读取看板并提交训练结果。</p></div>
         <span class="settings-lock"><KeyRound :size="24" /></span>
       </div>
       <p v-if="config.authNotice && state !== 'error'" class="settings-feedback error" role="alert">{{ config.authNotice }}</p>
