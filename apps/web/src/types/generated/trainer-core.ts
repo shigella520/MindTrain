@@ -1073,7 +1073,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description idempotency_key_reused：同一 Idempotency-Key 已用于不同的请求内容。 */
+        /** @description idempotency_key_reused：同一 Idempotency-Key 已用于不同的请求内容（题目修订、删除、恢复的 Key 还绑定题目 ID）。并发重复请求通常等待后重放原响应，极少数情况下返回 409 idempotency_request_in_progress，可稍后用同一 Key 重试。 */
         IdempotencyKeyReused: {
             headers: {
                 [name: string]: unknown;
@@ -1229,7 +1229,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             /** @description assignment_not_found（Assignment 不存在或不属于当前用户） */
             404: components["responses"]["NotFound"];
-            /** @description candidate_already_answered 或 question_not_rejectable（题目已经作答，或不是可拒绝的 AI 临时题） */
+            /** @description candidate_already_answered、candidate_not_pending 或 question_not_rejectable（题目已经作答、已被并发处理，或不是可拒绝的 AI 临时题） */
             409: components["responses"]["Conflict"];
             422: components["responses"]["IdempotencyKeyReused"];
         };
@@ -1261,12 +1261,12 @@ export interface operations {
                     "application/json": components["schemas"]["Interaction"];
                 };
             };
-            /** @description invalid_request（content 必填）或 idempotency_key_required */
+            /** @description invalid_request（content 必填）、interaction_event_type_invalid 或 idempotency_key_required */
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description session_not_found */
+            /** @description session_not_found 或 assignment_not_found */
             404: components["responses"]["NotFound"];
-            /** @description session_domain_invalid */
+            /** @description session_domain_invalid 或 assignment_session_mismatch（assignmentId 不属于该 Session） */
             409: components["responses"]["Conflict"];
             422: components["responses"]["IdempotencyKeyReused"];
         };
@@ -1329,7 +1329,7 @@ export interface operations {
                     "application/json": components["schemas"]["CandidateResult"];
                 };
             };
-            /** @description candidate_invalid、candidate_profile_mismatch、parent_attempt_required、parent_attempt_invalid 或 idempotency_key_required */
+            /** @description candidate_invalid（含 version 不为 1）、candidate_attempt_type_invalid、candidate_profile_mismatch、parent_attempt_required、parent_attempt_invalid 或 idempotency_key_required */
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             /** @description topic_not_found */
