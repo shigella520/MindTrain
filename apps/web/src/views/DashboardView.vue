@@ -54,7 +54,7 @@ onMounted(() => {
       <div>
         <span class="eyebrow">FIRST RUN</span>
         <h2>先连接你的私有 MindTrain 实例</h2>
-        <p>Web 只在浏览器本地保存地址与单用户 Token，不会写入仓库。</p>
+        <p>Web 只在浏览器本地保存 API 地址；单用户 Token 仅保留在当前标签页，不会写入仓库。</p>
       </div>
       <RouterLink class="button primary" to="/settings">配置实例 <ArrowRight :size="17" /></RouterLink>
     </section>

@@ -56,7 +56,7 @@ describe('question maintenance UI', () => {
     vi.mocked(coreApi.deleteQuestion).mockImplementation(async () => { deleted = true; return {} as never })
     vi.mocked(coreApi.restoreQuestion).mockImplementation(async () => { deleted = false; return {} as never })
     await mount(QuestionBankView)
-    expect(coreApi.questions).toHaveBeenCalledWith(expect.objectContaining({ status: 'active' }))
+    expect(coreApi.questions).toHaveBeenCalledWith(expect.objectContaining({ status: 'active' }), expect.any(AbortSignal))
     container.querySelector<HTMLButtonElement>('.question-row')!.click(); await settle()
     expect(container.textContent).toContain('答案与解析已隐藏')
     await click('删除题目')

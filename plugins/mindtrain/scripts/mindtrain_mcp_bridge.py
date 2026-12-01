@@ -89,6 +89,31 @@ IDEMPOTENCY_KEY_DESCRIPTION = (
 )
 WRITE_RETRY_DELAYS = (0.5, 1.5)
 CONTRACT_VERSION = 1
+# Supported MCP protocol revisions, newest first.
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+# Reuse a successful remote compatibility check for this long instead of initializing before every call.
+COMPATIBILITY_CACHE_SECONDS = 300
+MAX_ERROR_BODY_CHARACTERS = 300
+MAX_TOKEN_FILE_BYTES = 4096
+TOKEN_ENV_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+
+
+class JsonRpcError(Exception):
+    """A protocol-level failure reported as a JSON-RPC error object."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def negotiate_protocol_version(requested):
+    return requested if requested in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
 
 
 def plugin_version():
@@ -109,12 +134,28 @@ def normalized_version(value):
     return tuple(int(part) for part in match.groups())
 
 
-def string_property(description):
-    return {"type": "string", "description": description}
+def string_property(description, **constraints):
+    return dict({"type": "string", "description": description}, **constraints)
 
 
-def integer_property(description):
-    return {"type": "integer", "description": description}
+def non_empty_property(description):
+    return string_property(description, minLength=1)
+
+
+def enum_property(description, *values):
+    return string_property(description, enum=list(values))
+
+
+def version_property(description):
+    return integer_property(description, minimum=1)
+
+
+def proposal_hash_property():
+    return string_property("Exact lowercase hex SHA-256 proposalHash returned by preview", pattern="^[0-9a-f]{64}$")
+
+
+def integer_property(description, **constraints):
+    return dict({"type": "integer", "description": description}, **constraints)
 
 
 def object_property(description):
@@ -136,7 +177,9 @@ def schema(properties, required=()):
 
 def tool(name, description, input_schema):
     if name in REMOTE_WRITE_TOOL_NAMES:
-        input_schema["properties"]["idempotencyKey"] = string_property(IDEMPOTENCY_KEY_DESCRIPTION)
+        input_schema["properties"]["idempotencyKey"] = string_property(
+            IDEMPOTENCY_KEY_DESCRIPTION, minLength=1, maxLength=200
+        )
     return {"name": name, "description": description, "inputSchema": input_schema}
 
 
@@ -154,148 +197,123 @@ class _RejectRedirects(HTTPRedirectHandler):
 _OPENER = build_opener(_RejectRedirects)
 
 
-def tool_definitions():
-    definitions = [
-        tool(
-            STATUS_TOOL,
-            "Check whether this Codex installation is connected to a private MindTrain instance.",
-            schema({}),
-        ),
-        tool(
-            CONFIGURE_TOOL,
-            "Validate and save the private MindTrain MCP URL and single-user access token locally.",
-            schema(
-                {
-                    "url": string_property("Full private Trainer MCP URL, for example https://train.example.com/mcp"),
-                    "token": string_property("MindTrain single-user Bootstrap Token"),
-                    "allowInsecureHttp": {
-                        "type": "boolean",
-                        "description": "Allow plain HTTP for a trusted private network; defaults to false",
-                    },
-                },
-                ("url", "token"),
-            ),
-        ),
+def remote_tool_definitions():
+    """Remote Trainer tools; must equal contracts/mcp/trainer-tools.json and Trainer MCP's TrainerTools."""
+    return [
         tool(
             "create_training_session",
-            "Create a MindTrain training session.",
-            schema(
-                {
-                    "domainId": string_property("Optional training domain ID; required when multiple domains exist"),
-                    "schedulerProvider": string_property("Scheduler provider ID; use weighted for 加权调度 in the MVP"),
-                }
-            ),
+            "Create a MindTrain training session for exactly one training domain.",
+            schema({
+                "domainId": string_property("Optional training domain ID; required when multiple domains exist"),
+                "schedulerProvider": enum_property(
+                    "Scheduler provider ID; weighted is displayed to users as 加权调度", "weighted"
+                ),
+            }),
         ),
         tool(
             "get_next_assignment",
             "Get the next safe-to-display question or a structured generationProfile.",
-            schema({"sessionId": string_property("Active session ID")}, ("sessionId",)),
+            schema({"sessionId": non_empty_property("Active session ID")}, ("sessionId",)),
         ),
         tool(
             "submit_choice_answer",
             "Submit a formal choice answer and receive deterministic grading.",
-            schema(
-                {
-                    "assignmentId": string_property("Pending assignment ID"),
-                    "answer": string_property("User answer text"),
-                },
-                ("assignmentId", "answer"),
-            ),
+            schema({
+                "assignmentId": non_empty_property("Pending assignment ID"),
+                "answer": non_empty_property("The user's unmodified answer text"),
+            }, ("assignmentId", "answer")),
         ),
         tool(
             "reject_generated_question",
-            "Reject an unanswered AI-generated question, physically delete it, restore its new-item allowance, and request a replacement next.",
-            schema(
-                {"assignmentId": string_property("Pending generated assignment ID")},
-                ("assignmentId",),
-            ),
+            "Reject an unanswered AI-generated question, physically delete it, restore its new-item allowance, "
+            "and request a replacement next.",
+            schema({"assignmentId": non_empty_property("Pending generated assignment ID")}, ("assignmentId",)),
         ),
         tool(
             "record_interaction",
             "Record a clarification, hint request, challenge or follow-up without consuming the question.",
-            schema(
-                {
-                    "sessionId": string_property("Active session ID"),
-                    "assignmentId": string_property("Related assignment ID"),
-                    "eventType": string_property("Interaction event type"),
-                    "content": string_property("Interaction text"),
-                    "model": string_property("Model identifier when known"),
-                    "promptVersion": string_property("Prompt version when known"),
-                },
-                ("sessionId", "content"),
-            ),
+            schema({
+                "sessionId": non_empty_property("Active session ID"),
+                "assignmentId": string_property("Related assignment ID"),
+                "eventType": enum_property(
+                    "Interaction type; defaults to clarification_question",
+                    "clarification_question", "hint_requested", "answer_challenge", "explanation_followup",
+                ),
+                "content": non_empty_property("Interaction text"),
+                "model": string_property("Model identifier when known"),
+                "promptVersion": string_property("Prompt version when known"),
+            }, ("sessionId", "content")),
         ),
         tool(
             "create_candidate_question",
             "Validate and save a candidate matching the issued generationProfile for its owning session only.",
-            schema(
-                {
-                    "sessionId": string_property("Owning active session ID"),
-                    "topicId": string_property("Requested topic ID"),
-                    "question": object_property("Complete candidate question object"),
-                    "attemptType": string_property("Use follow_up only for a deeper training question"),
-                    "parentAttemptId": string_property("Required when attemptType is follow_up"),
-                },
-                ("sessionId", "topicId", "question"),
-            ),
+            schema({
+                "sessionId": non_empty_property("Owning active session ID"),
+                "topicId": non_empty_property("Requested topic ID"),
+                "question": object_property("Complete candidate question object"),
+                "attemptType": enum_property(
+                    "Defaults to main; use follow_up only for a deeper training question", "main", "follow_up"
+                ),
+                "parentAttemptId": string_property("Graded parent attempt ID; required when attemptType is follow_up"),
+            }, ("sessionId", "topicId", "question")),
         ),
         tool(
             "revise_saved_question",
             "Create an immutable next version of an active saved question after explicit user approval.",
-            schema(
-                {
-                    "questionId": string_property("Active saved question ID"),
-                    "expectedVersion": integer_property("Current question version from revision context; prevents stale overwrites"),
-                    "changes": object_property("Only changed question fields"),
-                    "reason": string_property("Concise reason for the revision audit log"),
-                    "sourceAssignmentId": string_property("Assignment that exposed the issue when available"),
-                    "applyToPendingAssignment": boolean_property(
-                        "Rebind that pending assignment to the new version atomically"
-                    ),
-                    "model": string_property("Model identifier when known"),
-                    "promptVersion": string_property("Prompt version when known"),
-                },
-                ("questionId", "expectedVersion", "changes", "reason"),
-            ),
+            schema({
+                "questionId": non_empty_property("Active saved question ID"),
+                "expectedVersion": version_property(
+                    "Current question version returned by revision context; prevents stale overwrites"
+                ),
+                "changes": object_property("Only changed fields, such as title, stem, options, explanation or sources"),
+                "reason": non_empty_property("Concise reason for the revision audit log"),
+                "sourceAssignmentId": string_property("Assignment that exposed the issue when available"),
+                "applyToPendingAssignment": boolean_property("Rebind that pending assignment to the new version atomically"),
+                "model": string_property("Model identifier when known"),
+                "promptVersion": string_property("Prompt version when known"),
+            }, ("questionId", "expectedVersion", "changes", "reason")),
         ),
         tool(
             "get_question_revision_context",
-            "Read authoritative current saved question content and status before or after answering for maintenance or conflict recovery.",
-            schema(
-                {
-                    "questionId": string_property("Active saved question ID"),
-                    "expectedVersion": integer_property("Expected current version"),
-                    "assignmentId": string_property("Optional source assignment ID, including answered or older versions"),
-                },
-                ("questionId",),
-            ),
+            "Read authoritative current saved question content and status before or after answering, "
+            "for maintenance or conflict recovery.",
+            schema({
+                "questionId": non_empty_property("Saved question ID"),
+                "expectedVersion": version_property("Optional expected current version; omit it for conflict recovery"),
+                "assignmentId": string_property(
+                    "Optional source assignment ID, including an answered or older-version assignment"
+                ),
+            }, ("questionId",)),
         ),
         tool(
             "delete_saved_question",
-            "Soft-delete a saved question on explicit user request; preserve history and cancel pending assignments.",
+            "Soft-delete a saved question on explicit user request; preserve learning history and cancel pending assignments.",
             schema({
-                "questionId": string_property("Saved question ID"),
-                "expectedVersion": integer_property("Current question version"),
-                "reason": string_property("User's reason for deletion"),
+                "questionId": non_empty_property("Saved question ID"),
+                "expectedVersion": version_property("Current question version"),
+                "reason": non_empty_property("User's reason for deletion"),
                 "sourceAssignmentId": string_property("Optional source assignment ID"),
             }, ("questionId", "expectedVersion", "reason")),
         ),
         tool(
             "restore_saved_question",
-            "Restore a deleted question with its existing review progress; cancelled assignments stay cancelled.",
+            "Restore a deleted saved question with its existing review progress; cancelled assignments stay cancelled.",
             schema({
-                "questionId": string_property("Deleted question ID"),
-                "expectedVersion": integer_property("Current question version"),
+                "questionId": non_empty_property("Deleted question ID"),
+                "expectedVersion": version_property("Current question version"),
+                "reason": string_property("Optional user reason for the restore audit log"),
+                "sourceAssignmentId": string_property("Optional source assignment ID"),
             }, ("questionId", "expectedVersion")),
         ),
         tool(
             "finish_training_session",
             "Finish a session and persist its summary.",
-            schema({"sessionId": string_property("Session ID")}, ("sessionId",)),
+            schema({"sessionId": non_empty_property("Session ID")}, ("sessionId",)),
         ),
         tool(
             "get_learning_report",
-            "Get live daily progress, review and new-item counts, scheduler status, content inventory, and mastery classifications.",
+            "Get live daily progress, review and new-item counts, scheduler status, content inventory, "
+            "and mastery classifications.",
             schema({}),
         ),
         tool(
@@ -305,99 +323,123 @@ def tool_definitions():
         ),
         tool(
             "list_knowledge_domains",
-            "List the authenticated user's training domains and catalog coverage.",
+            "List the authenticated user's training domains and catalog coverage; "
+            "the domains are returned in structuredContent.items.",
             schema({"query": string_property("Optional domain name or description filter")}),
         ),
         tool(
             "get_knowledge_catalog_tree",
             "Get all root knowledge points and descendants for one domain.",
-            schema({"domainId": string_property("Knowledge domain ID")}, ("domainId",)),
+            schema({"domainId": non_empty_property("Knowledge domain ID")}, ("domainId",)),
         ),
         tool(
             "search_knowledge_topics",
             "Search knowledge points and return their domain and ancestor path.",
-            schema(
-                {
-                    "query": string_property("Topic name, description or keyword query"),
-                    "domainId": string_property("Optional domain filter"),
-                    "limit": integer_property("Optional page size from 1 to 100"),
-                    "cursor": string_property("Optional cursor returned by a prior search"),
-                },
-                ("query",),
-            ),
+            schema({
+                "query": non_empty_property("Topic name, description or keyword query"),
+                "domainId": string_property("Optional domain filter"),
+                "limit": integer_property("Optional page size from 1 to 100; defaults to 20", minimum=1, maximum=100),
+                "cursor": string_property("Optional cursor returned by a prior search"),
+            }, ("query",)),
         ),
         tool(
             "get_knowledge_topic",
             "Get one knowledge point with children, relations, sources and coverage.",
-            schema({"topicId": string_property("Knowledge point ID")}, ("topicId",)),
+            schema({"topicId": non_empty_property("Knowledge point ID")}, ("topicId",)),
         ),
         tool(
             "preview_training_domain",
-            "Validate and save an immutable training-domain draft from local references or AI dialogue.",
-            schema(
-                {
-                    "originType": string_property("local_reference or ai_dialogue"),
-                    "libraryId": string_property("Required only for local_reference; never send an absolute path"),
-                    "context": object_property("Learning goal, audience, scope, model and prompt version"),
-                    "proposal": object_property("Exactly one domain target with topics, relations and sources"),
-                },
-                ("originType", "proposal"),
-            ),
+            "Validate and save an immutable training-domain draft from local references or AI dialogue "
+            "without changing active data.",
+            schema({
+                "originType": enum_property(
+                    "Draft origin; local_reference requires libraryId", "local_reference", "ai_dialogue"
+                ),
+                "libraryId": string_property("Required only for local_reference; never send an absolute path"),
+                "context": object_property("Learning goal, audience, scope, model and prompt version metadata"),
+                "proposal": object_property("Exactly one domain target with topics, relations and source metadata"),
+            }, ("originType", "proposal")),
         ),
         tool(
             "get_training_domain_draft",
             "Get a training-domain draft, validation, warnings and persistence diff.",
-            schema({"draftId": string_property("Training-domain draft ID")}, ("draftId",)),
+            schema({"draftId": non_empty_property("Training-domain draft ID")}, ("draftId",)),
         ),
         tool(
             "confirm_training_domain",
             "Save and enable a complete draft after explicit user confirmation.",
-            schema(
-                {
-                    "draftId": string_property("Training-domain draft ID"),
-                    "proposalHash": string_property("Exact hash returned by preview"),
-                },
-                ("draftId", "proposalHash"),
-            ),
+            schema({
+                "draftId": non_empty_property("Training-domain draft ID"),
+                "proposalHash": proposal_hash_property(),
+            }, ("draftId", "proposalHash")),
         ),
         tool(
             "discard_training_domain_draft",
             "Discard a draft without changing active catalog data.",
-            schema({"draftId": string_property("Training-domain draft ID")}, ("draftId",)),
+            schema({"draftId": non_empty_property("Training-domain draft ID")}, ("draftId",)),
         ),
         tool(
             "preview_knowledge_catalog_import",
             "Compatibility alias for preview_training_domain for local-reference clients.",
-            schema(
-                {
-                    "libraryId": string_property("Local reference library ID; no absolute path"),
-                    "proposal": object_property("Domains, topics, relations and source metadata proposal"),
-                },
-                ("libraryId", "proposal"),
-            ),
+            schema({
+                "libraryId": non_empty_property("Local reference library ID; never send an absolute path"),
+                "proposal": object_property("Domains, topics, relations and source metadata proposal"),
+            }, ("libraryId", "proposal")),
         ),
         tool(
             "get_knowledge_catalog_import",
             "Get a training-domain preview, validation result and persistence diff.",
-            schema({"importId": string_property("Catalog import ID")}, ("importId",)),
+            schema({"importId": non_empty_property("Catalog import ID")}, ("importId",)),
         ),
         tool(
             "apply_knowledge_catalog_import",
-            "Save and enable a previewed training domain after explicit user confirmation.",
-            schema(
-                {
-                    "importId": string_property("Catalog import ID"),
-                    "proposalHash": string_property("Exact hash returned by preview"),
-                },
-                ("importId", "proposalHash"),
-            ),
+            "Save and enable a previously previewed training domain after explicit user confirmation.",
+            schema({
+                "importId": non_empty_property("Catalog import ID"),
+                "proposalHash": proposal_hash_property(),
+            }, ("importId", "proposalHash")),
         ),
         tool(
             "reject_knowledge_catalog_import",
             "Discard a training-domain proposal without changing active data.",
-            schema({"importId": string_property("Catalog import ID")}, ("importId",)),
+            schema({"importId": non_empty_property("Catalog import ID")}, ("importId",)),
         ),
     ]
+
+
+def tool_definitions():
+    definitions = [
+        tool(
+            STATUS_TOOL,
+            "Check whether this Codex installation is connected to a private MindTrain instance.",
+            schema({}),
+        ),
+        tool(
+            CONFIGURE_TOOL,
+            "Validate and save the private MindTrain MCP URL and access token locally. Prefer tokenEnv or tokenFile "
+            "so the token never appears in the conversation; token is accepted only for backward compatibility.",
+            schema(
+                {
+                    "url": string_property("Full private Trainer MCP URL, for example https://train.example.com/mcp"),
+                    "tokenEnv": string_property(
+                        "Name of an environment variable visible to this plugin that holds the token",
+                        pattern=TOKEN_ENV_PATTERN.pattern,
+                    ),
+                    "tokenFile": string_property(
+                        "Absolute or ~-relative path to a local file containing only the token"
+                    ),
+                    "token": string_property(
+                        "Deprecated: the single-user Bootstrap Token itself; avoid because it enters the transcript"
+                    ),
+                    "allowInsecureHttp": boolean_property(
+                        "Allow plain HTTP for a trusted private network; defaults to false"
+                    ),
+                },
+                ("url",),
+            ),
+        ),
+    ]
+    definitions.extend(remote_tool_definitions())
     definitions.extend(
         [
             tool(
@@ -534,7 +576,11 @@ def save_raw_config(data, path=None):
     payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     descriptor, temporary_name = tempfile.mkstemp(prefix="plugin-", suffix=".json", dir=path.parent)
     try:
-        os.fchmod(descriptor, 0o600)
+        # mkstemp already creates 0600 files on POSIX; os.fchmod is unavailable on Windows before Python 3.13.
+        try:
+            os.chmod(temporary_name, 0o600)
+        except OSError:
+            pass
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(payload)
         os.replace(temporary_name, path)
@@ -852,6 +898,26 @@ def reference_tool_call(name, arguments):
     raise ValueError("Unknown reference tool: " + name)
 
 
+def sanitize_error_text(text, token=None, limit=MAX_ERROR_BODY_CHARACTERS):
+    """Collapse whitespace, drop control characters and secrets, and truncate remote error text."""
+    if token:
+        text = text.replace(token, "[redacted]")
+    text = re.sub(r"(?i)(bearer\s+)[^\s\"',;]+", r"\1[redacted]", text)
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def error_body_excerpt(error, token=None):
+    try:
+        raw = error.read(4096) if error.fp is not None else b""
+    except Exception:  # the body is diagnostic only; never let reading it mask the HTTP status
+        return ""
+    if not raw:
+        return ""
+    return sanitize_error_text(raw.decode("utf-8", errors="replace"), token)
+
+
 def remote_request(config, method, params=None, timeout=15):
     request_id = secrets.randbelow(2**31 - 1) + 1
     payload = json.dumps(
@@ -877,9 +943,14 @@ def remote_request(config, method, params=None, timeout=15):
             raise ValueError("MindTrain rejected the access token") from error
         if 300 <= error.code < 400:
             raise ValueError("MindTrain URL redirected (HTTP {}); configure the final MCP URL directly".format(error.code)) from error
+        # Keep a short sanitized body so a reverse-proxy failure is distinguishable from a Trainer MCP failure.
+        message = "MindTrain returned HTTP {}".format(error.code)
+        body = error_body_excerpt(error, config.get("token"))
+        if body:
+            message += ": " + body
         if error.code in (502, 503, 504):
-            raise RetryableRemoteError("MindTrain returned HTTP {}".format(error.code)) from error
-        raise ValueError("MindTrain returned HTTP {}".format(error.code)) from error
+            raise RetryableRemoteError(message) from error
+        raise ValueError(message) from error
     except URLError as error:
         raise RetryableRemoteError("Unable to reach MindTrain: {}".format(error.reason)) from error
     except (TimeoutError, ConnectionError) as error:
@@ -921,10 +992,15 @@ def call_remote_tool(config, name, arguments, sleep=time.sleep):
 
 
 def verify_config(config):
+    """Run a live initialize handshake and check Plugin/server compatibility."""
     result = remote_request(
         config,
         "initialize",
-        {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "mindtrain-plugin", "version": PLUGIN_VERSION}},
+        {
+            "protocolVersion": SUPPORTED_PROTOCOL_VERSIONS[0],
+            "capabilities": {},
+            "clientInfo": {"name": "mindtrain-plugin", "version": PLUGIN_VERSION},
+        },
     )
     server_info = result.get("serverInfo", {})
     if server_info.get("name") != "mindtrain-trainer-mcp":
@@ -965,12 +1041,58 @@ def verify_config(config):
     return compatibility
 
 
+# Per-process cache of the last successful compatibility check, keyed by a digest of URL and token so a
+# configuration change always triggers a fresh handshake.
+_COMPATIBILITY_CACHE = {}
+
+
+def _config_fingerprint(config):
+    return hashlib.sha256("{}\0{}".format(config["url"], config["token"]).encode("utf-8")).hexdigest()
+
+
+def remember_compatibility(config, compatibility, clock=time.monotonic):
+    _COMPATIBILITY_CACHE["entry"] = (_config_fingerprint(config), clock() + COMPATIBILITY_CACHE_SECONDS, compatibility)
+
+
+def invalidate_compatibility_cache():
+    _COMPATIBILITY_CACHE.clear()
+
+
+def cached_verify_config(config, clock=time.monotonic):
+    entry = _COMPATIBILITY_CACHE.get("entry")
+    if entry and entry[0] == _config_fingerprint(config) and clock() < entry[1]:
+        return entry[2]
+    invalidate_compatibility_cache()
+    compatibility = verify_config(config)
+    remember_compatibility(config, compatibility, clock)
+    return compatibility
+
+
+def object_structured_content(value):
+    """MCP requires structuredContent to be an object: wrap arrays as items and other values as value."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, list):
+        return {"items": value}
+    return {"value": value}
+
+
 def content_result(value, is_error=False):
+    value = object_structured_content(value)
     return {
         "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}],
         "structuredContent": value,
         "isError": is_error,
     }
+
+
+def normalize_remote_result(result):
+    """Keep results from older Trainer MCP servers spec-compliant (object structuredContent)."""
+    if not isinstance(result, dict):
+        return content_result({"error": "MindTrain returned an invalid tool result"}, True)
+    if "structuredContent" in result and not isinstance(result["structuredContent"], dict):
+        result = dict(result, structuredContent=object_structured_content(result["structuredContent"]))
+    return result
 
 
 def configuration_status():
@@ -983,9 +1105,67 @@ def configuration_status():
         return {"configured": False, "configPath": str(path)}
     result = {"configured": True, "url": config["url"], "configPath": str(path)}
     try:
-        result["compatibility"] = verify_config(config)
+        compatibility = verify_config(config)
+        remember_compatibility(config, compatibility)
+        result["compatibility"] = compatibility
     except ValueError as error:
+        invalidate_compatibility_cache()
         result["compatibility"] = {"status": "incompatible_or_unavailable", "error": str(error)}
+    return result
+
+
+def resolve_token(arguments, environ=None):
+    """Return (token, source) from exactly one of tokenEnv, tokenFile or token; errors never include the token."""
+    environ = os.environ if environ is None else environ
+    sources = [key for key in ("tokenEnv", "tokenFile", "token") if arguments.get(key) not in (None, "")]
+    if len(sources) != 1:
+        raise ValueError(
+            "Provide exactly one token source: tokenEnv (environment variable name), tokenFile (path), "
+            "or run `python3 scripts/mindtrain_mcp_bridge.py --configure` in a terminal"
+        )
+    source = sources[0]
+    if source == "tokenEnv":
+        name = str(arguments["tokenEnv"])
+        if not TOKEN_ENV_PATTERN.fullmatch(name):
+            raise ValueError("tokenEnv must be an environment variable name, not the token itself")
+        token = environ.get(name, "").strip()
+        if not token:
+            raise ValueError("Environment variable {} is not set or empty for the MindTrain plugin process".format(name))
+    elif source == "tokenFile":
+        token_path = Path(str(arguments["tokenFile"])).expanduser()
+        if not token_path.is_absolute():
+            raise ValueError("tokenFile must be an absolute or ~-relative path")
+        if not token_path.is_file():
+            raise ValueError("tokenFile does not exist or is not a regular file")
+        if token_path.stat().st_size > MAX_TOKEN_FILE_BYTES:
+            raise ValueError("tokenFile is too large to contain only a token")
+        try:
+            token = token_path.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            raise ValueError("tokenFile must be UTF-8 text containing only the token") from None
+    else:
+        token = arguments["token"]
+        if not isinstance(token, str):
+            raise ValueError("token must be a string")
+    if not token or token.isspace() or "\n" in token or "\r" in token:
+        raise ValueError("A non-empty single-line MindTrain token is required")
+    return token, source
+
+
+def configure_instance(arguments):
+    url = normalize_url(str(arguments.get("url") or ""), bool(arguments.get("allowInsecureHttp", False)))
+    token, source = resolve_token(arguments)
+    candidate = {"url": url, "token": token}
+    compatibility = verify_config(candidate)
+    path = save_config(url, token)
+    remember_compatibility(candidate, compatibility)
+    result = {"configured": True, "url": url, "configPath": str(path), "tokenSource": source,
+              "compatibility": compatibility}
+    if source == "token":
+        result["warning"] = (
+            "The token was passed through the conversation. Next time run the terminal --configure flow or use "
+            "tokenEnv/tokenFile; rotate the token if this transcript may be shared."
+        )
     return result
 
 
@@ -994,15 +1174,7 @@ def call_tool(name, arguments):
         return content_result(configuration_status())
     if name == CONFIGURE_TOOL:
         try:
-            url = normalize_url(arguments.get("url", ""), bool(arguments.get("allowInsecureHttp", False)))
-            token = arguments.get("token", "")
-            if not token or token.isspace() or "\n" in token or "\r" in token:
-                raise ValueError("A non-empty single-line MindTrain token is required")
-            candidate = {"url": url, "token": token}
-            compatibility = verify_config(candidate)
-            path = save_config(url, token)
-            return content_result({"configured": True, "url": url, "configPath": str(path),
-                                   "compatibility": compatibility})
+            return content_result(configure_instance(arguments))
         except (OSError, ValueError) as error:
             return content_result({"configured": False, "error": str(error)}, True)
     if name in REFERENCE_TOOL_NAMES:
@@ -1018,21 +1190,33 @@ def call_tool(name, arguments):
             return content_result(
                 {
                     "status": "configuration_required",
-                    "message": "Call configure_mindtrain_instance before starting training.",
+                    "message": "Run the terminal --configure flow or call configure_mindtrain_instance before training.",
                 },
                 True,
             )
-        verify_config(config)
-        return call_remote_tool(config, name, arguments)
+        cached_verify_config(config)
+        result = call_remote_tool(config, name, arguments)
     except (OSError, ValueError, json.JSONDecodeError) as error:
+        # Any failed remote exchange may mean the server changed; re-check compatibility next time.
+        invalidate_compatibility_cache()
         return content_result({"error": str(error)}, True)
+    return normalize_remote_result(result)
+
+
+def known_tool_names():
+    return {STATUS_TOOL, CONFIGURE_TOOL} | REFERENCE_TOOL_NAMES | REMOTE_TOOL_NAMES
 
 
 def handle_request(request):
-    method = request.get("method", "")
+    method = request.get("method")
+    params = request.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        raise JsonRpcError(INVALID_PARAMS, "Invalid params: params must be a JSON object")
     if method == "initialize":
         return {
-            "protocolVersion": request.get("params", {}).get("protocolVersion", "2025-03-26"),
+            "protocolVersion": negotiate_protocol_version(params.get("protocolVersion")),
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "mindtrain-plugin-bridge", "version": PLUGIN_VERSION},
             "instructions": "Check MindTrain configuration before training. Never expose the saved token.",
@@ -1042,52 +1226,88 @@ def handle_request(request):
     if method == "tools/list":
         return {"tools": tool_definitions()}
     if method == "tools/call":
-        params = request.get("params") or {}
-        arguments = params.get("arguments") or {}
+        name = params.get("name")
+        if not isinstance(name, str) or not name:
+            raise JsonRpcError(INVALID_PARAMS, "Invalid params: tools/call requires a string tool name")
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
         if not isinstance(arguments, dict):
-            raise ValueError("Tool arguments must be a JSON object")
-        return call_tool(params.get("name", ""), arguments)
-    raise ValueError("Method not found: " + method)
+            raise JsonRpcError(INVALID_PARAMS, "Invalid params: tool arguments must be a JSON object")
+        if name not in known_tool_names():
+            raise JsonRpcError(INVALID_PARAMS, "Unknown tool: " + name)
+        return call_tool(name, arguments)
+    raise JsonRpcError(METHOD_NOT_FOUND, "Method not found: {}".format(method))
+
+
+def error_response(request_id, code, message):
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def handle_line(line):
+    """Return the JSON-RPC response for one stdio line, or None for notifications and blank lines."""
+    if not line.strip():
+        return None
+    request_id = None
+    try:
+        try:
+            request = json.loads(line)
+        except ValueError:
+            raise JsonRpcError(PARSE_ERROR, "Parse error: invalid JSON") from None
+        if not isinstance(request, dict):
+            raise JsonRpcError(INVALID_REQUEST, "Invalid Request: expected a single JSON-RPC request object")
+        if "id" not in request:
+            return None
+        candidate_id = request["id"]
+        if not (candidate_id is None or isinstance(candidate_id, str)
+                or (isinstance(candidate_id, int) and not isinstance(candidate_id, bool))):
+            raise JsonRpcError(INVALID_REQUEST, "Invalid Request: id must be a string or number")
+        request_id = candidate_id
+        if request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
+            raise JsonRpcError(INVALID_REQUEST, 'Invalid Request: jsonrpc must be "2.0" and method a string')
+        return {"jsonrpc": "2.0", "id": request_id, "result": handle_request(request)}
+    except JsonRpcError as error:
+        return error_response(request_id, error.code, str(error))
+    except Exception as error:  # keep the stdio server alive for any single failing request
+        return error_response(request_id, INTERNAL_ERROR, "Internal error: " + sanitize_error_text(str(error), limit=500))
 
 
 def run_stdio_server():
     for line in sys.stdin:
-        request = None
-        try:
-            request = json.loads(line)
-            if not isinstance(request, dict):
-                raise ValueError("JSON-RPC request must be an object")
-            if "id" not in request:
-                continue
-            response = {"jsonrpc": "2.0", "id": request["id"], "result": handle_request(request)}
-        except Exception as error:  # keep the stdio server alive for any single malformed request
-            response = {
-                "jsonrpc": "2.0",
-                "id": request.get("id") if isinstance(request, dict) else None,
-                "error": {"code": -32603, "message": str(error)},
-            }
+        response = handle_line(line)
+        if response is None:
+            continue
         sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
         sys.stdout.flush()
 
 
-def configure_interactively():
+def configure_interactively(allow_insecure_http=False):
     url = input("MindTrain MCP URL: ").strip()
-    token = getpass.getpass("MindTrain Bootstrap Token: ")
-    normalized = normalize_url(url)
-    candidate = {"url": normalized, "token": token}
-    verify_config(candidate)
-    path = save_config(normalized, token)
-    print("MindTrain configured at {} ({})".format(normalized, path))
+    token = getpass.getpass("MindTrain Bootstrap Token (input hidden): ").strip()
+    try:
+        normalized = normalize_url(url, allow_insecure_http)
+        if not token or "\n" in token or "\r" in token:
+            raise ValueError("A non-empty single-line MindTrain token is required")
+        candidate = {"url": normalized, "token": token}
+        compatibility = verify_config(candidate)
+        path = save_config(normalized, token)
+    except (OSError, ValueError) as error:
+        print("MindTrain configuration failed: {}".format(error), file=sys.stderr)
+        return 1
+    print("MindTrain configured at {} ({}); compatibility: {}".format(normalized, path, compatibility["status"]))
+    print("Return to Codex and ask it to check the MindTrain configuration.")
+    return 0
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--configure", action="store_true", help="Configure the private instance interactively")
+    parser.add_argument("--allow-insecure-http", action="store_true",
+                        help="With --configure, allow plain HTTP for a trusted private network")
     args = parser.parse_args()
     if args.configure:
-        configure_interactively()
-    else:
-        run_stdio_server()
+        raise SystemExit(configure_interactively(args.allow_insecure_http))
+    run_stdio_server()
 
 
 if __name__ == "__main__":

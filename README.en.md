@@ -104,7 +104,7 @@ POSTGRES_PASSWORD=replace-with-a-random-database-password
 MINDTRAIN_BOOTSTRAP_TOKEN=replace-with-a-long-random-token
 ```
 
-You can generate a random value with `openssl rand -hex 32`. `MINDTRAIN_BOOTSTRAP_TOKEN` protects both Codex → Trainer MCP and Trainer MCP → Core. Never commit or publish it.
+You can generate a random value with `openssl rand -hex 32`. `MINDTRAIN_BOOTSTRAP_TOKEN` is the Core token used by Web and by Trainer MCP → Core, and by default also protects Codex → Trainer MCP. To give Codex its own token, set the optional `MINDTRAIN_MCP_ACCESS_TOKEN`. Never commit or publish any token.
 
 ```bash
 docker compose up -d --build
@@ -137,7 +137,7 @@ $mindtrain configure my MindTrain instance
 Provide the following when prompted:
 
 1. MCP URL. Use `http://127.0.0.1:8787/mcp` locally, or your own HTTPS URL for a remote instance.
-2. The `MINDTRAIN_BOOTSTRAP_TOKEN` from `.env`.
+2. The MCP access token: `MINDTRAIN_MCP_ACCESS_TOKEN` from `.env`, or `MINDTRAIN_BOOTSTRAP_TOKEN` if it is not set.
 
 Configuration stays in your local user configuration directory and is never written to this repository. See [Codex Plugin deployment](doc/CodexPlugin部署.md) for installation, upgrades, and troubleshooting.
 
@@ -204,14 +204,13 @@ Upgrade the server and Codex Plugin separately. Back up PostgreSQL first: traini
 
 ### 1. Back up the database
 
-From `deploy/core-only`:
+From the repository root:
 
 ```bash
-mkdir -p ../../backup
-docker compose exec -T postgres \
-  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
-  > ../../backup/mindtrain.dump
+make backup
 ```
+
+This dumps the `core-only` PostgreSQL to `backup/mindtrain-<UTC timestamp>.dump` (mode `600`) and verifies it with `pg_restore --list`. For NAS/Dockge or other deployments, run `sh deploy/scripts/backup.sh` directly and set `MINDTRAIN_PG_CONTAINER` and `MINDTRAIN_BACKUP_DIR` to choose the container and backup directory. Dumps contain private learning data; never commit them.
 
 Also store `.env` in a password manager or another controlled location. Do not commit it.
 
@@ -227,7 +226,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-If your Compose file uses `ghcr.io/shigella520/mindtrain-*:latest` images:
+For a GHCR image deployment (for example Dockge; see [`deploy/dockge/compose.yaml`](deploy/dockge/compose.yaml)), set `MINDTRAIN_TAG` in `.env`, then run:
 
 ```bash
 docker compose pull
@@ -235,7 +234,7 @@ docker compose up -d --remove-orphans
 docker compose ps
 ```
 
-`latest` points to the newest formal Release; an exact tag such as `1.0.0` is immutable and preferred for production. `dev` is for testing any feature branch and should not be the long-term upgrade channel for a production instance. Flyway migrates the database when Training Core starts. If migration fails, preserve the logs and roll back to the previous version; do not edit the Flyway history table manually.
+`latest` points to the newest formal Release; an exact tag such as `1.0.0` is immutable and preferred for production. `dev` is for validating feature branches and should not be the long-term upgrade channel for a production instance; a `sha-<commit>` tag pins one build and can be used for rollback. Flyway migrates the database when Training Core starts, and migrations are one-way: an older image may still start against the upgraded database, but it is not guaranteed to understand the new schema. A rollback therefore cannot just switch the image tag back: stop the services, restore the backup taken before the upgrade, then start the older image. Do not edit the Flyway history table manually. See [Deployment and operations](doc/部署与运维.md) for the full procedure.
 
 ### 3. Upgrade the Codex Plugin
 

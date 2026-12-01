@@ -1,0 +1,2 @@
+org.springframework.boot.env.EnvironmentPostProcessor=\
+io.github.shigella520.mindtrain.core.testsupport.PostgresTestEnvironmentPostProcessor

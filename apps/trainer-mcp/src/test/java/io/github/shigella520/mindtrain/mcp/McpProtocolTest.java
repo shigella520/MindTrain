@@ -79,10 +79,11 @@ class McpProtocolTest {
         mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
                 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
                   "name":"apply_knowledge_catalog_import",
-                  "arguments":{"importId":"catalog-test","proposalHash":"sha256:test"}
+                  "arguments":{"importId":"catalog-test","proposalHash":"%s"}
                 }}
-                """))
-            .andExpect(status().isOk());
+                """.formatted("a".repeat(64))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.result.isError").value(false));
         verify(coreClient).post(eq("/api/v1/catalog/imports/catalog-test/apply"), any(), any());
     }
 
@@ -253,6 +254,146 @@ class McpProtocolTest {
         verify(coreClient).post(eq("/api/v1/sessions"),
             org.mockito.ArgumentMatchers.argThat(body -> !body.has("idempotencyKey") && "java".equals(body.path("domainId").asText())),
             eq("retry-key-2"));
+    }
+
+    @Test
+    void negotiatesProtocolVersion() throws Exception {
+        for (String version : java.util.List.of("2025-06-18", "2025-03-26", "2024-11-05")) {
+            mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"%s"}}
+                    """.formatted(version)))
+                .andExpect(jsonPath("$.result.protocolVersion").value(version));
+        }
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}
+                """))
+            .andExpect(jsonPath("$.result.protocolVersion").value("2025-06-18"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}
+                """))
+            .andExpect(jsonPath("$.result.protocolVersion").value("2025-06-18"));
+    }
+
+    @Test
+    void mapsProtocolErrorsToJsonRpcCodes() throws Exception {
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}
+                """))
+            .andExpect(jsonPath("$.id").value(1))
+            .andExpect(jsonPath("$.error.code").value(-32602))
+            .andExpect(jsonPath("$.error.message").value("Unknown tool: no_such_tool"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}
+                """))
+            .andExpect(jsonPath("$.error.code").value(-32602));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":3,"method":"resources/list"}
+                """))
+            .andExpect(jsonPath("$.error.code").value(-32601));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                [{"jsonrpc":"2.0","id":4,"method":"ping"}]
+                """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.error.code").value(-32600));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("\"ping\""))
+            .andExpect(jsonPath("$.error.code").value(-32600));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"id":5,"method":"ping"}
+                """))
+            .andExpect(jsonPath("$.id").value(5))
+            .andExpect(jsonPath("$.error.code").value(-32600));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("{not json"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.error.code").value(-32700));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","method":"notifications/initialized"}
+                """))
+            .andExpect(status().isAccepted());
+    }
+
+    @Test
+    void invalidArgumentsAreCorrectableToolErrorsNotInternalErrors() throws Exception {
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_choice_answer",
+                  "arguments":{"assignmentId":"a1"}}}
+                """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.error").doesNotExist())
+            .andExpect(jsonPath("$.result.isError").value(true))
+            .andExpect(jsonPath("$.result.structuredContent.error.code").value("invalid_arguments"))
+            .andExpect(jsonPath("$.result.structuredContent.error.details[0]").value("answer is required"))
+            .andExpect(jsonPath("$.result.content[0].text").value(org.hamcrest.Matchers.containsString("answer is required")));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_next_assignment",
+                  "arguments":{"sessionId":"   "}}}
+                """))
+            .andExpect(jsonPath("$.result.isError").value(true))
+            .andExpect(jsonPath("$.result.structuredContent.error.code").value("invalid_arguments"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_learning_report","arguments":[1]}}
+                """))
+            .andExpect(jsonPath("$.result.isError").value(true))
+            .andExpect(jsonPath("$.result.structuredContent.error.details[0]").value("arguments must be a JSON object"));
+        org.mockito.Mockito.verifyNoInteractions(coreClient);
+    }
+
+    @Test
+    void coreHttpErrorsBecomeStructuredToolErrors() throws Exception {
+        when(coreClient.post(anyString(), any(), any())).thenThrow(new CoreClient.CoreClientException(409,
+            "{\"code\":\"question_version_conflict\",\"message\":\"expectedVersion 1 is stale\",\"currentVersion\":2}"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"restore_saved_question",
+                  "arguments":{"questionId":"q1","expectedVersion":1}}}
+                """))
+            .andExpect(jsonPath("$.result.isError").value(true))
+            .andExpect(jsonPath("$.result.structuredContent.error.httpStatus").value(409))
+            .andExpect(jsonPath("$.result.structuredContent.error.code").value("question_version_conflict"))
+            .andExpect(jsonPath("$.result.structuredContent.error.message").value("expectedVersion 1 is stale"))
+            .andExpect(jsonPath("$.result.structuredContent.error.currentVersion").value(2))
+            .andExpect(jsonPath("$.result.content[0].text").value(
+                "Training Core returned HTTP 409 question_version_conflict: expectedVersion 1 is stale"));
+
+        when(coreClient.get(anyString())).thenThrow(new CoreClient.CoreClientException(500, "<html>" + "x".repeat(2000) + "</html>"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_learning_report","arguments":{}}}
+                """))
+            .andExpect(jsonPath("$.result.isError").value(true))
+            .andExpect(jsonPath("$.result.structuredContent.error.httpStatus").value(500))
+            .andExpect(jsonPath("$.result.structuredContent.error.code").value("core_http_500"))
+            .andExpect(jsonPath("$.result.structuredContent.error.message").value(
+                org.hamcrest.Matchers.hasLength(501)));
+    }
+
+    @Test
+    void coreUnavailabilityIsAnInternalErrorSoTheBridgeRetries() throws Exception {
+        when(coreClient.post(anyString(), any(), any()))
+            .thenThrow(new org.springframework.web.client.ResourceAccessException("Read timed out"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"finish_training_session",
+                  "arguments":{"sessionId":"s1"}}}
+                """))
+            .andExpect(jsonPath("$.error.code").value(-32603))
+            .andExpect(jsonPath("$.error.message").value(org.hamcrest.Matchers.containsString("unreachable or timed out")));
+
+        when(coreClient.get(anyString())).thenThrow(new CoreClient.CoreClientException(503, "Service Unavailable"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_learning_report","arguments":{}}}
+                """))
+            .andExpect(jsonPath("$.error.code").value(-32603));
+    }
+
+    @Test
+    void wrapsArrayResultsAsObjectStructuredContent() throws Exception {
+        when(coreClient.get(anyString())).thenReturn(objectMapper.readTree("""
+            [{"id":"java","name":"Java"}]
+            """));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_knowledge_domains","arguments":{}}}
+                """))
+            .andExpect(jsonPath("$.result.isError").value(false))
+            .andExpect(jsonPath("$.result.structuredContent.items[0].id").value("java"))
+            .andExpect(jsonPath("$.result.content[0].text").value("{\"items\":[{\"id\":\"java\",\"name\":\"Java\"}]}"));
     }
 
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder authenticatedPost() {

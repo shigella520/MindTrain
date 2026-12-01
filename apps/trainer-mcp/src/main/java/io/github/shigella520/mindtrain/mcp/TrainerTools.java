@@ -6,10 +6,17 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 
+/**
+ * Remote Trainer tool definitions and Core routing.
+ *
+ * <p>The definitions must equal {@code contracts/mcp/trainer-tools.json}; the plugin bridge is tested against the
+ * same golden file, so change all three together.
+ */
 @Service
 public class TrainerTools {
     /** Tools that POST to Core; each accepts an optional caller-supplied idempotency key for safe retries. */
@@ -24,122 +31,155 @@ public class TrainerTools {
 
     private final CoreClient core;
     private final ObjectMapper objectMapper;
+    private final ArrayNode definitions;
+    private final Map<String, JsonNode> schemas = new LinkedHashMap<>();
 
     public TrainerTools(CoreClient core, ObjectMapper objectMapper) {
         this.core = core;
         this.objectMapper = objectMapper;
+        this.definitions = buildDefinitions();
+        for (JsonNode definition : definitions) schemas.put(definition.path("name").asText(), definition.path("inputSchema"));
     }
 
     public ArrayNode definitions() {
+        return definitions.deepCopy();
+    }
+
+    boolean hasTool(String name) {
+        return schemas.containsKey(name);
+    }
+
+    /** Validates arguments against the declared input schema and returns model-correctable problems. */
+    List<String> validateArguments(String name, JsonNode arguments) {
+        return ToolArgumentValidator.validate(schemas.get(name), arguments);
+    }
+
+    private ArrayNode buildDefinitions() {
         ArrayNode tools = objectMapper.createArrayNode();
-        tools.add(tool("create_training_session", "Create a MindTrain training session.", schema(Map.of(
+        tools.add(tool("create_training_session", "Create a MindTrain training session for exactly one training domain.", schema(props(
             "domainId", string("Optional training domain ID; required when multiple domains exist"),
-            "schedulerProvider", string("Scheduler provider ID; use weighted for 加权调度 in the MVP")
-        ), List.of())));
+            "schedulerProvider", enumeration("Scheduler provider ID; weighted is displayed to users as 加权调度", "weighted")
+        ))));
         tools.add(tool("get_next_assignment", "Get the next safe-to-display question or a structured generationProfile.",
-            schema(Map.of("sessionId", string("Active session ID")), List.of("sessionId"))));
+            schema(props("sessionId", nonEmpty("Active session ID")), "sessionId")));
         tools.add(tool("submit_choice_answer", "Submit a formal choice answer and receive deterministic grading.",
-            schema(Map.of("assignmentId", string("Pending assignment ID"), "answer", string("User answer text")),
-                List.of("assignmentId", "answer"))));
+            schema(props(
+                "assignmentId", nonEmpty("Pending assignment ID"),
+                "answer", nonEmpty("The user's unmodified answer text")
+            ), "assignmentId", "answer")));
         tools.add(tool("reject_generated_question",
             "Reject an unanswered AI-generated question, physically delete it, restore its new-item allowance, and request a replacement next.",
-            schema(Map.of("assignmentId", string("Pending generated assignment ID")), List.of("assignmentId"))));
-        tools.add(tool("record_interaction", "Record a clarification, hint request, challenge or follow-up without consuming the question.",
-            schema(Map.of(
-                "sessionId", string("Active session ID"),
+            schema(props("assignmentId", nonEmpty("Pending generated assignment ID")), "assignmentId")));
+        tools.add(tool("record_interaction",
+            "Record a clarification, hint request, challenge or follow-up without consuming the question.",
+            schema(props(
+                "sessionId", nonEmpty("Active session ID"),
                 "assignmentId", string("Related assignment ID"),
-                "eventType", string("clarification_question, hint_requested, answer_challenge or explanation_followup"),
-                "content", string("Interaction text"),
+                "eventType", enumeration("Interaction type; defaults to clarification_question",
+                    "clarification_question", "hint_requested", "answer_challenge", "explanation_followup"),
+                "content", nonEmpty("Interaction text"),
                 "model", string("Model identifier when known"),
                 "promptVersion", string("Prompt version when known")
-            ), List.of("sessionId", "content"))));
-        tools.add(tool("create_candidate_question", "Validate and save a candidate matching the issued generationProfile for its owning session only.",
-            schema(Map.of(
-                "sessionId", string("Owning active session ID"),
-                "topicId", string("Requested topic ID"),
+            ), "sessionId", "content")));
+        tools.add(tool("create_candidate_question",
+            "Validate and save a candidate matching the issued generationProfile for its owning session only.",
+            schema(props(
+                "sessionId", nonEmpty("Owning active session ID"),
+                "topicId", nonEmpty("Requested topic ID"),
                 "question", object("Complete candidate question object"),
-                "attemptType", string("Use follow_up only for a deeper training question"),
-                "parentAttemptId", string("Required when attemptType is follow_up")
-            ), List.of("sessionId", "topicId", "question"))));
+                "attemptType", enumeration("Defaults to main; use follow_up only for a deeper training question",
+                    "main", "follow_up"),
+                "parentAttemptId", string("Graded parent attempt ID; required when attemptType is follow_up")
+            ), "sessionId", "topicId", "question")));
         tools.add(tool("revise_saved_question",
             "Create an immutable next version of an active saved question after explicit user approval.",
-            schema(Map.of(
-                "questionId", string("Active saved question ID"),
-                "expectedVersion", integer("Current question version returned by revision context; prevents stale overwrites"),
+            schema(props(
+                "questionId", nonEmpty("Active saved question ID"),
+                "expectedVersion", version("Current question version returned by revision context; prevents stale overwrites"),
                 "changes", object("Only changed fields, such as title, stem, options, explanation or sources"),
-                "reason", string("Concise reason for the revision audit log"),
+                "reason", nonEmpty("Concise reason for the revision audit log"),
                 "sourceAssignmentId", string("Assignment that exposed the issue when available"),
                 "applyToPendingAssignment", bool("Rebind that pending assignment to the new version atomically"),
                 "model", string("Model identifier when known"),
                 "promptVersion", string("Prompt version when known")
-            ), List.of("questionId", "expectedVersion", "changes", "reason"))));
+            ), "questionId", "expectedVersion", "changes", "reason")));
         tools.add(tool("get_question_revision_context",
             "Read authoritative current saved question content and status before or after answering, for maintenance or conflict recovery.",
-            schema(Map.of(
-                "questionId", string("Active saved question ID"),
-                "expectedVersion", integer("Expected current version"),
+            schema(props(
+                "questionId", nonEmpty("Saved question ID"),
+                "expectedVersion", version("Optional expected current version; omit it for conflict recovery"),
                 "assignmentId", string("Optional source assignment ID, including an answered or older-version assignment")
-            ), List.of("questionId"))));
-        tools.add(tool("delete_saved_question", "Soft-delete a saved question on explicit user request; preserve learning history and cancel pending assignments.",
-            schema(Map.of("questionId", string("Saved question ID"), "expectedVersion", integer("Current question version"),
-                "reason", string("User's reason for deletion"), "sourceAssignmentId", string("Optional source assignment ID")),
-                List.of("questionId", "expectedVersion", "reason"))));
-        tools.add(tool("restore_saved_question", "Restore a deleted saved question with its existing review progress; cancelled assignments stay cancelled.",
-            schema(Map.of("questionId", string("Deleted question ID"), "expectedVersion", integer("Current question version")),
-                List.of("questionId", "expectedVersion"))));
+            ), "questionId")));
+        tools.add(tool("delete_saved_question",
+            "Soft-delete a saved question on explicit user request; preserve learning history and cancel pending assignments.",
+            schema(props(
+                "questionId", nonEmpty("Saved question ID"),
+                "expectedVersion", version("Current question version"),
+                "reason", nonEmpty("User's reason for deletion"),
+                "sourceAssignmentId", string("Optional source assignment ID")
+            ), "questionId", "expectedVersion", "reason")));
+        tools.add(tool("restore_saved_question",
+            "Restore a deleted saved question with its existing review progress; cancelled assignments stay cancelled.",
+            schema(props(
+                "questionId", nonEmpty("Deleted question ID"),
+                "expectedVersion", version("Current question version"),
+                "reason", string("Optional user reason for the restore audit log"),
+                "sourceAssignmentId", string("Optional source assignment ID")
+            ), "questionId", "expectedVersion")));
         tools.add(tool("finish_training_session", "Finish a session and persist its summary.",
-            schema(Map.of("sessionId", string("Session ID")), List.of("sessionId"))));
+            schema(props("sessionId", nonEmpty("Session ID")), "sessionId")));
         tools.add(tool("get_learning_report",
             "Get live daily progress, review and new-item counts, scheduler status, content inventory, and mastery classifications.",
-            schema(Map.of(), List.of())));
+            schema(props())));
         tools.add(tool("get_scheduler_backlog", "Get due backlog and current new-item allowance.",
-            schema(Map.of("domainId", string("Optional training domain filter")), List.of())));
-        tools.add(tool("list_knowledge_domains", "List the authenticated user's training domains and catalog coverage.",
-            schema(Map.of("query", string("Optional domain name or description filter")), List.of())));
+            schema(props("domainId", string("Optional training domain filter")))));
+        tools.add(tool("list_knowledge_domains",
+            "List the authenticated user's training domains and catalog coverage; the domains are returned in structuredContent.items.",
+            schema(props("query", string("Optional domain name or description filter")))));
         tools.add(tool("get_knowledge_catalog_tree", "Get all root knowledge points and descendants for one domain.",
-            schema(Map.of("domainId", string("Knowledge domain ID")), List.of("domainId"))));
+            schema(props("domainId", nonEmpty("Knowledge domain ID")), "domainId")));
         tools.add(tool("search_knowledge_topics", "Search knowledge points and return their domain and ancestor path.",
-            schema(Map.of(
-                "query", string("Required topic name, description or keyword query"),
+            schema(props(
+                "query", nonEmpty("Topic name, description or keyword query"),
                 "domainId", string("Optional domain filter"),
-                "limit", integer("Optional page size from 1 to 100"),
+                "limit", integer("Optional page size from 1 to 100; defaults to 20").put("minimum", 1).put("maximum", 100),
                 "cursor", string("Optional cursor returned by a prior search")
-            ), List.of("query"))));
+            ), "query")));
         tools.add(tool("get_knowledge_topic", "Get one knowledge point with children, relations, sources and coverage.",
-            schema(Map.of("topicId", string("Knowledge point ID")), List.of("topicId"))));
+            schema(props("topicId", nonEmpty("Knowledge point ID")), "topicId")));
         tools.add(tool("preview_training_domain",
             "Validate and save an immutable training-domain draft from local references or AI dialogue without changing active data.",
-            schema(Map.of(
-                "originType", string("local_reference or ai_dialogue"),
+            schema(props(
+                "originType", enumeration("Draft origin; local_reference requires libraryId", "local_reference", "ai_dialogue"),
                 "libraryId", string("Required only for local_reference; never send an absolute path"),
                 "context", object("Learning goal, audience, scope, model and prompt version metadata"),
                 "proposal", object("Exactly one domain target with topics, relations and source metadata")
-            ), List.of("originType", "proposal"))));
+            ), "originType", "proposal")));
         tools.add(tool("get_training_domain_draft", "Get a training-domain draft, validation, warnings and persistence diff.",
-            schema(Map.of("draftId", string("Training-domain draft ID")), List.of("draftId"))));
+            schema(props("draftId", nonEmpty("Training-domain draft ID")), "draftId")));
         tools.add(tool("confirm_training_domain", "Save and enable a complete draft after explicit user confirmation.",
-            schema(Map.of(
-                "draftId", string("Training-domain draft ID"),
-                "proposalHash", string("Exact hash returned by preview")
-            ), List.of("draftId", "proposalHash"))));
+            schema(props(
+                "draftId", nonEmpty("Training-domain draft ID"),
+                "proposalHash", proposalHash()
+            ), "draftId", "proposalHash")));
         tools.add(tool("discard_training_domain_draft", "Discard a draft without changing active catalog data.",
-            schema(Map.of("draftId", string("Training-domain draft ID")), List.of("draftId"))));
+            schema(props("draftId", nonEmpty("Training-domain draft ID")), "draftId")));
         tools.add(tool("preview_knowledge_catalog_import",
             "Compatibility alias for preview_training_domain for local-reference clients.",
-            schema(Map.of(
-                "libraryId", string("Local reference library ID; no absolute path"),
+            schema(props(
+                "libraryId", nonEmpty("Local reference library ID; never send an absolute path"),
                 "proposal", object("Domains, topics, relations and source metadata proposal")
-            ), List.of("libraryId", "proposal"))));
+            ), "libraryId", "proposal")));
         tools.add(tool("get_knowledge_catalog_import", "Get a training-domain preview, validation result and persistence diff.",
-            schema(Map.of("importId", string("Catalog import ID")), List.of("importId"))));
+            schema(props("importId", nonEmpty("Catalog import ID")), "importId")));
         tools.add(tool("apply_knowledge_catalog_import",
             "Save and enable a previously previewed training domain after explicit user confirmation.",
-            schema(Map.of(
-                "importId", string("Catalog import ID"),
-                "proposalHash", string("Exact hash returned by preview")
-            ), List.of("importId", "proposalHash"))));
+            schema(props(
+                "importId", nonEmpty("Catalog import ID"),
+                "proposalHash", proposalHash()
+            ), "importId", "proposalHash")));
         tools.add(tool("reject_knowledge_catalog_import", "Discard a training-domain proposal without changing active data.",
-            schema(Map.of("importId", string("Catalog import ID")), List.of("importId"))));
+            schema(props("importId", nonEmpty("Catalog import ID")), "importId")));
         return tools;
     }
 
@@ -198,7 +238,7 @@ public class TrainerTools {
             case "reject_knowledge_catalog_import" -> core.post(
                 "/api/v1/catalog/imports/" + encode(required(arguments, "importId")) + "/reject",
                 objectMapper.createObjectNode(), key);
-            default -> throw new IllegalArgumentException("Unknown tool: " + name);
+            default -> throw new ToolArgumentException("Unknown tool: " + name);
         };
     }
 
@@ -224,7 +264,7 @@ public class TrainerTools {
     private String searchQuery(JsonNode arguments) {
         StringBuilder query = new StringBuilder("?q=").append(encode(required(arguments, "query")));
         appendQuery(query, "domainId", arguments.path("domainId").asText(""));
-        if (arguments.has("limit")) appendQuery(query, "limit", Integer.toString(arguments.path("limit").asInt()));
+        if (arguments.hasNonNull("limit")) appendQuery(query, "limit", Integer.toString(arguments.path("limit").asInt()));
         appendQuery(query, "cursor", arguments.path("cursor").asText(""));
         return query.toString();
     }
@@ -239,32 +279,59 @@ public class TrainerTools {
 
     private String required(JsonNode arguments, String field) {
         String value = arguments.path(field).asText();
-        if (value.isBlank()) throw new IllegalArgumentException(field + " is required");
+        if (value.isBlank()) throw new ToolArgumentException(field + " is required and must not be blank");
         return value;
     }
 
-    private ObjectNode tool(String name, String description, JsonNode inputSchema) {
+    private ObjectNode tool(String name, String description, ObjectNode inputSchema) {
         ObjectNode tool = objectMapper.createObjectNode();
         tool.put("name", name);
         tool.put("description", description);
         if (WRITE_TOOLS.contains(name)) {
-            ((ObjectNode) inputSchema.path("properties")).set("idempotencyKey", string(IDEMPOTENCY_KEY_DESCRIPTION));
+            ((ObjectNode) inputSchema.path("properties")).set("idempotencyKey",
+                string(IDEMPOTENCY_KEY_DESCRIPTION).put("minLength", 1).put("maxLength", 200));
         }
         tool.set("inputSchema", inputSchema);
         return tool;
     }
 
-    private ObjectNode schema(Map<String, JsonNode> properties, List<String> required) {
+    private ObjectNode props(Object... namesAndSchemas) {
+        ObjectNode properties = objectMapper.createObjectNode();
+        for (int index = 0; index < namesAndSchemas.length; index += 2) {
+            properties.set((String) namesAndSchemas[index], (JsonNode) namesAndSchemas[index + 1]);
+        }
+        return properties;
+    }
+
+    private ObjectNode schema(ObjectNode properties, String... required) {
         ObjectNode schema = objectMapper.createObjectNode();
         schema.put("type", "object");
-        schema.set("properties", objectMapper.valueToTree(properties));
-        schema.set("required", objectMapper.valueToTree(required));
+        schema.set("properties", properties);
+        schema.set("required", objectMapper.valueToTree(List.of(required)));
         schema.put("additionalProperties", false);
         return schema;
     }
 
     private ObjectNode string(String description) {
         return typed("string", description);
+    }
+
+    private ObjectNode nonEmpty(String description) {
+        return string(description).put("minLength", 1);
+    }
+
+    private ObjectNode enumeration(String description, String... values) {
+        ObjectNode node = string(description);
+        node.set("enum", objectMapper.valueToTree(List.of(values)));
+        return node;
+    }
+
+    private ObjectNode proposalHash() {
+        return string("Exact lowercase hex SHA-256 proposalHash returned by preview").put("pattern", "^[0-9a-f]{64}$");
+    }
+
+    private ObjectNode version(String description) {
+        return integer(description).put("minimum", 1);
     }
 
     private ObjectNode integer(String description) {
@@ -284,5 +351,12 @@ public class TrainerTools {
         node.put("type", type);
         node.put("description", description);
         return node;
+    }
+
+    /** Arguments the model can correct; reported as an isError tool result rather than a JSON-RPC error. */
+    static class ToolArgumentException extends IllegalArgumentException {
+        ToolArgumentException(String message) {
+            super(message);
+        }
     }
 }
