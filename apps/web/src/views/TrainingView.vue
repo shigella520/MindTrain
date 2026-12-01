@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { ArrowLeft, ArrowRight, Check, CircleAlert, Code2, LoaderCircle, RotateCcw, Sparkles, X } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ArrowLeft, ArrowRight, Check, CircleAlert, Code2, Copy, LoaderCircle, RotateCcw, Sparkles, X } from '@lucide/vue'
 import { coreApi, CoreApiError } from '../services/core'
 import { useConfigStore } from '../stores/config'
 import { initialTrainingDomainId } from '../domain/trainingDomains'
@@ -22,6 +22,25 @@ const isMultiple = computed(() => assignment.value?.question.type === 'multiple_
 const canReject = computed(() => assignment.value?.sourceKind === 'candidate'
   || assignment.value?.sourceKind === 'follow_up_candidate')
 const suggestedMcpUrl = `${window.location.origin}/mcp`
+const setupCommands = [
+  { title: '添加 MindTrain Marketplace', command: 'codex plugin marketplace add shigella520/MindTrain --ref main' },
+  { title: '安装 Plugin', command: 'codex plugin add mindtrain@mindtrain' },
+  { title: '首次配置私有实例', command: '$mindtrain Configure my private MindTrain instance.' },
+]
+const copiedCommand = ref('')
+let copiedTimer: number | undefined
+const hasEmptyDomain = computed(() => domains.value.some(domain => !domain.activeQuestionCount))
+
+async function copyCommand(command: string) {
+  try {
+    await navigator.clipboard.writeText(command)
+    copiedCommand.value = command
+    window.clearTimeout(copiedTimer)
+    copiedTimer = window.setTimeout(() => { copiedCommand.value = '' }, 1600)
+  } catch {
+    copiedCommand.value = ''
+  }
+}
 
 async function continueWithWeb() {
   window.localStorage.setItem('mindtrain-codex-intro-seen', '1')
@@ -46,6 +65,8 @@ async function loadDomains() {
 onMounted(() => {
   if (!showCodexIntro.value && config.configured) void loadDomains()
 })
+
+onBeforeUnmount(() => window.clearTimeout(copiedTimer))
 
 async function start() {
   if (!selectedDomainId.value) return
@@ -158,17 +179,22 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
       <h1>推荐使用 Codex 完成完整训练</h1>
       <p class="codex-first-summary">Codex 可以在答题过程中随时回答追问，并在题库不足时为当前会话生成带来源的 AI 临时题。Web 目前只负责复习 Core 中已有的题目。</p>
       <div class="codex-setup-guide">
-        <article>
-          <span>1</span>
-          <div><h3>添加 MindTrain Marketplace</h3><code>codex plugin marketplace add shigella520/MindTrain --ref main</code></div>
-        </article>
-        <article>
-          <span>2</span>
-          <div><h3>安装 Plugin</h3><code>codex plugin add mindtrain@mindtrain</code></div>
-        </article>
-        <article>
-          <span>3</span>
-          <div><h3>首次配置私有实例</h3><code>$mindtrain Configure my private MindTrain instance.</code><p>配置 MCP 地址 <strong>{{ suggestedMcpUrl }}</strong> 和部署时设置的 Bootstrap Token。</p><p class="codex-setup-note">该地址要求外部 HTTPS 反向代理把 <code>/mcp</code> 转发到 Trainer MCP（默认 <code>127.0.0.1:8787/mcp</code>）；Web 容器本身不提供 MCP，未配置代理时请改用实际的 MCP 地址。</p></div>
+        <article v-for="(step, index) in setupCommands" :key="step.command">
+          <span>{{ index + 1 }}</span>
+          <div>
+            <h3>{{ step.title }}</h3>
+            <div class="codex-command">
+              <code>{{ step.command }}</code>
+              <button type="button" :aria-label="`复制命令：${step.command}`" @click="copyCommand(step.command)">
+                <Check v-if="copiedCommand === step.command" :size="15" /><Copy v-else :size="15" />
+                <span>{{ copiedCommand === step.command ? '已复制' : '复制' }}</span>
+              </button>
+            </div>
+            <template v-if="index === setupCommands.length - 1">
+              <p>配置 MCP 地址 <strong>{{ suggestedMcpUrl }}</strong> 和部署时设置的 Bootstrap Token。</p>
+              <p class="codex-setup-note">该地址要求外部 HTTPS 反向代理把 <code>/mcp</code> 转发到 Trainer MCP（默认 <code>127.0.0.1:8787/mcp</code>）；Web 容器本身不提供 MCP，未配置代理时请改用实际的 MCP 地址。</p>
+            </template>
+          </div>
         </article>
       </div>
       <div class="codex-first-actions">
@@ -205,10 +231,13 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
         <span>选择本次训练领域</span>
         <select v-model="selectedDomainId">
           <option value="" disabled>请选择训练领域</option>
-          <option v-for="domain in domains" :key="domain.id" :value="domain.id">{{ domain.name }}</option>
+          <option v-for="domain in domains" :key="domain.id" :value="domain.id" :disabled="!domain.activeQuestionCount">
+            {{ domain.name }} · {{ domain.activeQuestionCount ? `${domain.activeQuestionCount} 道题` : '暂无题目' }}
+          </option>
         </select>
+        <small v-if="hasEmptyDomain" class="training-domain-hint">暂无题目的领域需要先在 Codex 中训练生成题目，网页端只复习已有题目。</small>
       </label>
-      <p v-else class="training-domain-current">本次训练：{{ domains[0]?.name }}</p>
+      <p v-else class="training-domain-current">本次训练：{{ domains[0]?.name }} · {{ domains[0]?.activeQuestionCount ?? 0 }} 道题</p>
       <div class="training-rules">
         <span>精确判分</span><span>动态复习 / 新题配额</span><span>错误次日复习</span>
       </div>
@@ -242,7 +271,7 @@ function fail(cause: unknown, fallback: typeof status.value = 'idle') {
           <span aria-hidden="true">{{ option.id }}</span><strong aria-hidden="true">{{ option.text }}</strong><i aria-hidden="true"><Check :size="16" /></i>
         </button>
       </div>
-      <p class="answer-prompt">请回复选项字母，可用逗号分隔。</p>
+      <p class="answer-prompt">点击选项作答，确认后提交。</p>
       <div class="training-actions">
         <button class="button ghost" type="button" @click="finish">结束训练</button>
         <button v-if="canReject" class="button ghost" type="button" @click="rejectGeneratedQuestion">不适合，换一题</button>
