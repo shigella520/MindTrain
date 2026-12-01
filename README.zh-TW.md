@@ -104,7 +104,7 @@ POSTGRES_PASSWORD=請替換為隨機資料庫密碼
 MINDTRAIN_BOOTSTRAP_TOKEN=請替換為隨機長令牌
 ```
 
-可以使用 `openssl rand -hex 32` 生成隨機值。`MINDTRAIN_BOOTSTRAP_TOKEN` 同時保護 Codex → Trainer MCP 和 Trainer MCP → Core，請勿提交或公開。
+可以使用 `openssl rand -hex 32` 生成隨機值。`MINDTRAIN_BOOTSTRAP_TOKEN` 是 Core 令牌，供 Web 和 Trainer MCP → Core 使用，預設也保護 Codex → Trainer MCP；如需讓 Codex 使用獨立令牌，可另設可選的 `MINDTRAIN_MCP_ACCESS_TOKEN`。所有令牌都請勿提交或公開。
 
 ```bash
 docker compose up -d --build
@@ -137,7 +137,7 @@ $mindtrain 配置我的 MindTrain 例項
 按提示提供：
 
 1. MCP 地址。本機部署使用 `http://127.0.0.1:8787/mcp`；雲端部署使用自己的 HTTPS 地址。
-2. `.env` 中的 `MINDTRAIN_BOOTSTRAP_TOKEN`。
+2. MCP 存取令牌：`.env` 中的 `MINDTRAIN_MCP_ACCESS_TOKEN`；未設定時使用 `MINDTRAIN_BOOTSTRAP_TOKEN`。
 
 配置只儲存在本機使用者配置目錄，不進入專案倉庫。完整安裝、升級和故障排查見 [Codex Plugin 部署](doc/CodexPlugin部署.md)。
 
@@ -204,14 +204,13 @@ Nginx/Caddy/Cloudflare Tunnel、健康檢查、備份恢復、升級和完整配
 
 ### 1. 備份資料庫
 
-在 `deploy/core-only` 目錄執行：
+在倉庫根目錄執行：
 
 ```bash
-mkdir -p ../../backup
-docker compose exec -T postgres \
-  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
-  > ../../backup/mindtrain.dump
+make backup
 ```
+
+它會把 `core-only` 的 PostgreSQL 匯出為 `backup/mindtrain-<UTC時間戳>.dump`（權限 `600`），並用 `pg_restore --list` 校驗。NAS/Dockge 等其他部署可直接執行 `sh deploy/scripts/backup.sh`，並用 `MINDTRAIN_PG_CONTAINER`、`MINDTRAIN_BACKUP_DIR` 指定容器和備份目錄。備份檔案包含私人學習資料，不要提交到 Git。
 
 同時把 `.env` 備份到密碼管理器或其他受控位置，不要提交到 Git。
 
@@ -227,7 +226,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-如果自己的 Compose 使用 `ghcr.io/shigella520/mindtrain-*:latest` 映象，則執行：
+使用 GHCR 映象部署（例如 Dockge，參考 [`deploy/dockge/compose.yaml`](deploy/dockge/compose.yaml)）時，在 `.env` 中設定 `MINDTRAIN_TAG` 後執行：
 
 ```bash
 docker compose pull
@@ -235,7 +234,7 @@ docker compose up -d --remove-orphans
 docker compose ps
 ```
 
-`latest` 指向最新正式 Release；`1.0.0` 等精確標籤內容不可變，生產部署建議優先固定精確版本。`dev` 用於測試任意功能分支，不建議長期作為正式例項的固定升級通道。Training Core 啟動時會由 Flyway 自動遷移資料庫；如果遷移失敗，應保留日誌並恢復舊版本，不要手工修改 Flyway 歷史表。
+`latest` 指向最新正式 Release；`1.0.0` 等精確標籤內容不可變，生產部署建議優先固定精確版本。`dev` 用於驗證功能分支，不建議長期作為正式例項的固定升級通道；`sha-<提交>` 標籤固定某次建置，可用於回滾。Training Core 啟動時會由 Flyway 自動遷移資料庫，遷移不可逆：舊版本映象遇到更新後的資料庫仍可能啟動，但不保證能正確理解新結構。因此回滾不能只改回映象標籤，必須先停止服務、恢復升級前的備份，再啟動舊版本映象；不要手工修改 Flyway 歷史表。完整步驟見[部署與運維](doc/部署与运维.md)。
 
 ### 3. 升級 Codex Plugin
 
