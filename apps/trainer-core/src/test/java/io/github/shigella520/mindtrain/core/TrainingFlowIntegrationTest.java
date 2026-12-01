@@ -8,7 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.shigella520.mindtrain.core.training.TrainingService;
+import io.github.shigella520.mindtrain.core.training.CandidateLifecycleService;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
@@ -26,7 +26,7 @@ class TrainingFlowIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper objectMapper;
     @Autowired JdbcClient jdbc;
-    @Autowired TrainingService training;
+    @Autowired CandidateLifecycleService candidateLifecycle;
 
     @Test
     void runsSafeConversationalTrainingAndSessionScopedCandidateFlow() throws Exception {
@@ -290,7 +290,7 @@ class TrainingFlowIntegrationTest {
         jdbc.sql("UPDATE assignment SET created_at = :createdAt WHERE id = :id")
             .param("createdAt", OffsetDateTime.now(ZoneOffset.UTC).minusHours(25))
             .param("id", expiredAssignmentId).update();
-        training.cleanupExpiredPendingCandidates();
+        candidateLifecycle.cleanupExpiredPendingCandidates();
         assertThat(jdbc.sql("SELECT COUNT(*) FROM assignment WHERE id = :id").param("id", expiredAssignmentId)
             .query(Integer.class).single()).isZero();
         assertThat(jdbc.sql("SELECT COUNT(*) FROM question WHERE id = :id").param("id", expiredQuestionId)

@@ -1,12 +1,13 @@
 package io.github.shigella520.mindtrain.core.question;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.shigella520.mindtrain.core.api.ApiException;
 import io.github.shigella520.mindtrain.core.identity.UserContext;
+import io.github.shigella520.mindtrain.core.support.JsonSupport;
+import io.github.shigella520.mindtrain.core.support.Text;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -14,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -29,10 +31,12 @@ public class QuestionService {
     );
     private final JdbcClient jdbc;
     private final ObjectMapper objectMapper;
+    private final JsonSupport jsonSupport;
 
-    public QuestionService(JdbcClient jdbc, ObjectMapper objectMapper) {
+    public QuestionService(JdbcClient jdbc, JsonSupport jsonSupport) {
         this.jdbc = jdbc;
-        this.objectMapper = objectMapper;
+        this.jsonSupport = jsonSupport;
+        this.objectMapper = jsonSupport.mapper();
     }
 
     public QuestionRecord get(String questionId, int version) {
@@ -108,8 +112,13 @@ public class QuestionService {
                 generationProfile(userId, sessionId, topicContext(topicId, sessionDomainId)));
         }
         validateQuestionTopics(userId, question.path("topicIds"), sessionDomainId, "candidate_domain_mismatch");
+        // A generated candidate is new content: its history starts at version 1. Later versions only come from
+        // published-question revisions, so a client-supplied higher version is rejected rather than coerced.
+        if (question.path("version").asInt() != 1) {
+            invalid("candidate_invalid", "A new candidate must have version 1");
+        }
         String id = question.path("id").asText();
-        int version = question.path("version").asInt(1);
+        int version = 1;
         int existing = jdbc.sql("SELECT COUNT(*) FROM question WHERE id = :id")
             .param("id", id).query(Integer.class).single();
         if (existing > 0) {
@@ -271,10 +280,18 @@ public class QuestionService {
 
     /** All question mutations acquire this lock before reading assignments or updating sessions. */
     public String lock(String questionId) {
+        return lock(questionId, UserContext.requireUserId());
+    }
+
+    public String lock(String questionId, String userId) {
+        return lockIfPresent(questionId, userId).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
+            "question_not_found", "Question was not found"));
+    }
+
+    /** Locks the question row (question -> session lock order) and returns its status, if it still exists. */
+    public Optional<String> lockIfPresent(String questionId, String userId) {
         return jdbc.sql("SELECT status FROM question WHERE id=:id AND user_id=:userId FOR UPDATE")
-            .param("id", questionId).param("userId", UserContext.requireUserId()).query(String.class)
-            .optional().orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
-                "question_not_found", "Question was not found"));
+            .param("id", questionId).param("userId", userId).query(String.class).optional();
     }
 
     @Transactional
@@ -533,30 +550,20 @@ public class QuestionService {
         return sources;
     }
 
-    public String json(JsonNode node) {
-        try {
-            return objectMapper.writeValueAsString(node);
-        } catch (JsonProcessingException exception) {
-            throw new IllegalArgumentException("Invalid JSON", exception);
-        }
+    private String json(JsonNode node) {
+        return jsonSupport.write(node);
     }
 
-    public JsonNode readTree(String value) {
-        try {
-            return objectMapper.readTree(value);
-        } catch (JsonProcessingException exception) {
-            throw new IllegalStateException(exception);
-        }
+    private JsonNode readTree(String value) {
+        return jsonSupport.read(value);
     }
 
     public List<String> jsonList(JsonNode node) {
-        List<String> values = new ArrayList<>();
-        if (node instanceof ArrayNode array) array.forEach(item -> values.add(item.asText()));
-        return values;
+        return JsonSupport.strings(node);
     }
 
-    private String blankNull(String value) {
-        return value == null || value.isBlank() ? null : value;
+    private static String blankNull(String value) {
+        return Text.blankNull(value);
     }
 
     private void invalid(String code, String message) {
