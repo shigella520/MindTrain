@@ -408,6 +408,27 @@ class MindTrainPluginTest(unittest.TestCase):
         self.assertEqual(["url"], configure["inputSchema"]["required"])
         self.assertTrue({"token", "tokenEnv", "tokenFile"} <= set(configure["inputSchema"]["properties"]))
 
+    def test_skill_validator_flags_unknown_tools_and_leaking_answer_examples(self):
+        spec = importlib.util.spec_from_file_location("validate_skill", ROOT / "scripts/validate-skill.py")
+        validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validator)
+        skill_dir = ROOT / "plugins/mindtrain/skills/mindtrain"
+        names = validator.load_bridge_tool_names(skill_dir)
+        self.assertEqual({item["name"] for item in BRIDGE.tool_definitions()}, names)
+        self.assertEqual(["get_question_text"], validator.unknown_tool_references(
+            "Call `get_question_text` then `submit_choice_answer`; status `no_available_items`.", names))
+        for leaking in ("请回复选项，例如：A,C", '回复 AB 即可', 'Reply with letters, e.g. "AC".',
+                        "比如 B、D", "for example A, C", "输入 A"):
+            self.assertTrue(validator.answer_example_leaks(leaking), leaking)
+        for neutral in ("请回复选项字母，可用逗号分隔。", "show only the stem and A-D options",
+                        "Core accepts A–D (case-insensitive) or numeric aliases 1=A, 2=B",
+                        "for example Docker", "回复选项字母"):
+            self.assertEqual([], validator.answer_example_leaks(neutral), neutral)
+        for document in validator.skill_documents(skill_dir):
+            content = document.read_text(encoding="utf-8")
+            self.assertEqual([], validator.unknown_tool_references(content, names), document.name)
+            self.assertEqual([], validator.answer_example_leaks(content), document.name)
+
     def test_save_config_does_not_require_fchmod(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "plugin.json"
