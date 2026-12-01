@@ -190,11 +190,79 @@ class MindTrainPluginTest(unittest.TestCase):
             captured["headers"] = dict(request.header_items())
             return Response()
 
-        with patch.object(BRIDGE, "urlopen", side_effect=open_request):
+        with patch.object(BRIDGE._OPENER, "open", side_effect=open_request):
             BRIDGE.remote_request({"url": "https://train.example.com/mcp", "token": "secret"}, "ping")
 
         self.assertEqual(BRIDGE.PLUGIN_VERSION, captured["headers"]["X-mindtrain-plugin-version"])
         self.assertEqual(str(BRIDGE.CONTRACT_VERSION), captured["headers"]["X-mindtrain-contract-version"])
+
+    def test_write_tools_declare_idempotency_key_matching_trainer_mcp(self):
+        java = (
+            ROOT / "apps/trainer-mcp/src/main/java/io/github/shigella520/mindtrain/mcp/TrainerTools.java"
+        ).read_text()
+        java_block = re.search(r"WRITE_TOOLS = java\.util\.Set\.of\((.*?)\);", java, re.S).group(1)
+        self.assertEqual(set(re.findall(r'"([a-z_]+)"', java_block)), BRIDGE.REMOTE_WRITE_TOOL_NAMES)
+        self.assertTrue(BRIDGE.REMOTE_WRITE_TOOL_NAMES <= BRIDGE.REMOTE_TOOL_NAMES)
+        for definition in BRIDGE.tool_definitions():
+            declared = "idempotencyKey" in definition["inputSchema"]["properties"]
+            self.assertEqual(definition["name"] in BRIDGE.REMOTE_WRITE_TOOL_NAMES, declared, definition["name"])
+
+    def test_write_retries_reuse_one_generated_idempotency_key(self):
+        calls = []
+
+        def flaky(config, method, params=None, timeout=15):
+            calls.append(params)
+            if len(calls) < 3:
+                raise BRIDGE.RetryableRemoteError("timed out")
+            return {"isError": False}
+
+        with patch.object(BRIDGE, "remote_request", side_effect=flaky):
+            result = BRIDGE.call_remote_tool({}, "submit_choice_answer", {"assignmentId": "a1", "answer": "A"},
+                                             sleep=lambda _: None)
+        self.assertEqual({"isError": False}, result)
+        keys = {call["arguments"]["idempotencyKey"] for call in calls}
+        self.assertEqual(1, len(keys))
+        self.assertTrue(next(iter(keys)).startswith("bridge-"))
+
+        calls.clear()
+        with patch.object(BRIDGE, "remote_request", side_effect=BRIDGE.RetryableRemoteError("down")):
+            with self.assertRaisesRegex(ValueError, "idempotencyKey=caller-key"):
+                BRIDGE.call_remote_tool({}, "finish_training_session",
+                                        {"sessionId": "s1", "idempotencyKey": "caller-key"}, sleep=lambda _: None)
+
+        with patch.object(BRIDGE, "remote_request", side_effect=ValueError("rejected")) as request:
+            with self.assertRaisesRegex(ValueError, "rejected"):
+                BRIDGE.call_remote_tool({}, "submit_choice_answer", {"assignmentId": "a1", "answer": "A"},
+                                        sleep=lambda _: None)
+        self.assertEqual(1, request.call_count)
+
+        with patch.object(BRIDGE, "remote_request", side_effect=BRIDGE.RetryableRemoteError("down")) as request:
+            with self.assertRaises(ValueError):
+                BRIDGE.call_remote_tool({}, "get_learning_report", {}, sleep=lambda _: None)
+        self.assertEqual(1, request.call_count)
+        self.assertNotIn("idempotencyKey", request.call_args.args[2]["arguments"])
+
+    def test_remote_requests_do_not_follow_redirects(self):
+        redirect = BRIDGE.HTTPError("https://train.example.com/mcp", 302, "Found", {}, None)
+        with patch.object(BRIDGE._OPENER, "open", side_effect=redirect):
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                BRIDGE.remote_request({"url": "https://train.example.com/mcp", "token": "secret"}, "ping")
+        handler = BRIDGE._RejectRedirects()
+        request = BRIDGE.Request("https://train.example.com/mcp", headers={"Authorization": "Bearer secret"})
+        with self.assertRaises(BRIDGE.HTTPError):
+            handler.redirect_request(request, None, 301, "Moved", {}, "http://evil.example.com/mcp")
+
+    def test_stdio_server_survives_malformed_requests(self):
+        lines = ["[1, 2]\n", '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"x","arguments":null}}\n',
+                 '{"jsonrpc":"2.0","id":6,"method":"ping"}\n']
+        output = []
+        with patch.object(BRIDGE.sys, "stdin", lines), patch.object(BRIDGE.sys.stdout, "write", output.append), \
+                patch.object(BRIDGE.sys.stdout, "flush", lambda: None):
+            BRIDGE.run_stdio_server()
+        responses = [json.loads(line) for line in output]
+        self.assertIn("error", responses[0])
+        self.assertTrue(responses[1]["result"]["isError"])
+        self.assertEqual({}, responses[2]["result"])
 
     def test_local_reference_library_indexes_searches_and_stays_private(self):
         with tempfile.TemporaryDirectory() as directory:

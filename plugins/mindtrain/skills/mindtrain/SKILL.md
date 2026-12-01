@@ -61,7 +61,7 @@ For an explicit request to delete an identifiable saved question or never show i
 
 Use `reject_generated_question` instead for an unanswered generated candidate. Saved-question deletion removes the question from training and cancels pending assignments, while preserving versions, attempts and review history. After success say “题目已移出题库和训练，历史答题记录保留”. Continue with `get_next_assignment` if the user wants to keep training.
 
-For an explicit restore request, fetch context and call `restore_saved_question` with its current version. Report that review progress is preserved and cancelled assignments are not revived. Reuse the same idempotency key for retries of the same write; use a new key for a new action.
+For an explicit restore request, fetch context and call `restore_saved_question` with its current version. Report that review progress is preserved and cancelled assignments are not revived.
 
 ## Generate a missing question
 
@@ -93,9 +93,10 @@ When the user asks for a learning report, call `get_learning_report`. Lead with 
 - On `session_domain_invalid`, explain that the session's domain no longer exists and start a new session only after the user chooses a valid domain.
 - On `answer_unparseable`, ask for option letters again without revealing answer count.
 - On `question_deleted` or `assignment_cancelled`, clear the obsolete pending question, explain that no answer was recorded, and fetch the next assignment when continuing training.
+- On `session_not_active`, explain that the session already ended and no answer was recorded; start a new session only if the user wants to continue.
 - On `no_available_items`, explain the scheduler reason and offer to finish or inspect backlog.
-- On Core or MCP unavailability, retain the current visible question in conversation and retry the tool; do not fabricate persistence success.
+- On Core or MCP unavailability, retain the current visible question in conversation; do not fabricate persistence success. The bridge already retries write tools with one idempotency key. If a write error still reports `idempotencyKey=<key>`, retry that same action once with exactly that `idempotencyKey`; never retry a write with a new key, which could record it twice.
 - On a local parser warning, report the affected file and continue with usable documents; never claim an unreadable document was indexed.
-- Use a new idempotency key for a new user action and reuse it only when retrying that same action.
+- Omit `idempotencyKey` for a new user action; pass one only when retrying an action whose error reported it.
 
 Read [tool-contract.md](references/tool-contract.md) when tool inputs, statuses, or retry behavior are unclear.

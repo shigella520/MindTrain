@@ -14,11 +14,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 import venv
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, urlunparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 CONFIGURE_TOOL = "configure_mindtrain_instance"
@@ -62,6 +64,30 @@ REMOTE_TOOL_NAMES = {
     "apply_knowledge_catalog_import",
     "reject_knowledge_catalog_import",
 }
+# Remote tools that write to Training Core. The bridge always sends an idempotency key for them so a
+# timed-out request can be retried safely: Core replays the original response instead of writing twice.
+REMOTE_WRITE_TOOL_NAMES = {
+    "create_training_session",
+    "get_next_assignment",
+    "submit_choice_answer",
+    "reject_generated_question",
+    "record_interaction",
+    "create_candidate_question",
+    "revise_saved_question",
+    "delete_saved_question",
+    "restore_saved_question",
+    "finish_training_session",
+    "preview_training_domain",
+    "confirm_training_domain",
+    "discard_training_domain_draft",
+    "preview_knowledge_catalog_import",
+    "apply_knowledge_catalog_import",
+    "reject_knowledge_catalog_import",
+}
+IDEMPOTENCY_KEY_DESCRIPTION = (
+    "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout"
+)
+WRITE_RETRY_DELAYS = (0.5, 1.5)
 CONTRACT_VERSION = 1
 
 
@@ -109,7 +135,23 @@ def schema(properties, required=()):
 
 
 def tool(name, description, input_schema):
+    if name in REMOTE_WRITE_TOOL_NAMES:
+        input_schema["properties"]["idempotencyKey"] = string_property(IDEMPOTENCY_KEY_DESCRIPTION)
     return {"name": name, "description": description, "inputSchema": input_schema}
+
+
+class RetryableRemoteError(ValueError):
+    """A transport or server-side failure after which the request may or may not have been applied."""
+
+
+class _RejectRedirects(HTTPRedirectHandler):
+    """Never follow redirects: urllib would otherwise forward the Authorization header to the new location."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise HTTPError(req.full_url, code, "MindTrain URL redirected; configure the final MCP URL directly", headers, fp)
+
+
+_OPENER = build_opener(_RejectRedirects)
 
 
 def tool_definitions():
@@ -828,21 +870,54 @@ def remote_request(config, method, params=None, timeout=15):
         },
     )
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             body = response.read()
     except HTTPError as error:
         if error.code == 401:
             raise ValueError("MindTrain rejected the access token") from error
+        if 300 <= error.code < 400:
+            raise ValueError("MindTrain URL redirected (HTTP {}); configure the final MCP URL directly".format(error.code)) from error
+        if error.code in (502, 503, 504):
+            raise RetryableRemoteError("MindTrain returned HTTP {}".format(error.code)) from error
         raise ValueError("MindTrain returned HTTP {}".format(error.code)) from error
     except URLError as error:
-        raise ValueError("Unable to reach MindTrain: {}".format(error.reason)) from error
+        raise RetryableRemoteError("Unable to reach MindTrain: {}".format(error.reason)) from error
+    except (TimeoutError, ConnectionError) as error:
+        raise RetryableRemoteError("MindTrain request failed: {}".format(error)) from error
     try:
         result = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError("MindTrain returned an invalid JSON response") from error
+    if not isinstance(result, dict):
+        raise ValueError("MindTrain returned an invalid JSON-RPC response")
     if result.get("error"):
-        raise ValueError(result["error"].get("message", "MindTrain returned an MCP error"))
+        error = result["error"] if isinstance(result["error"], dict) else {}
+        message = error.get("message") or "MindTrain returned an MCP error"
+        # -32603 covers Core being unreachable or timing out behind Trainer MCP.
+        if error.get("code") == -32603:
+            raise RetryableRemoteError(message)
+        raise ValueError(message)
     return result.get("result", {})
+
+
+def call_remote_tool(config, name, arguments, sleep=time.sleep):
+    if name not in REMOTE_WRITE_TOOL_NAMES:
+        return remote_request(config, "tools/call", {"name": name, "arguments": arguments})
+    arguments = dict(arguments)
+    key = arguments.get("idempotencyKey")
+    if not isinstance(key, str) or not key.strip():
+        key = "bridge-" + str(uuid.uuid4())
+        arguments["idempotencyKey"] = key
+    attempts = len(WRITE_RETRY_DELAYS) + 1
+    for attempt in range(attempts):
+        try:
+            return remote_request(config, "tools/call", {"name": name, "arguments": arguments})
+        except RetryableRemoteError as error:
+            if attempt + 1 == attempts:
+                raise RetryableRemoteError(
+                    "{} (idempotencyKey={}; retry this same action with this idempotencyKey)".format(error, key)
+                ) from error
+            sleep(WRITE_RETRY_DELAYS[attempt])
 
 
 def verify_config(config):
@@ -948,7 +1023,7 @@ def call_tool(name, arguments):
                 True,
             )
         verify_config(config)
-        return remote_request(config, "tools/call", {"name": name, "arguments": arguments})
+        return call_remote_tool(config, name, arguments)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         return content_result({"error": str(error)}, True)
 
@@ -967,8 +1042,11 @@ def handle_request(request):
     if method == "tools/list":
         return {"tools": tool_definitions()}
     if method == "tools/call":
-        params = request.get("params", {})
-        return call_tool(params.get("name", ""), params.get("arguments", {}))
+        params = request.get("params") or {}
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be a JSON object")
+        return call_tool(params.get("name", ""), arguments)
     raise ValueError("Method not found: " + method)
 
 
@@ -977,10 +1055,12 @@ def run_stdio_server():
         request = None
         try:
             request = json.loads(line)
+            if not isinstance(request, dict):
+                raise ValueError("JSON-RPC request must be an object")
             if "id" not in request:
                 continue
             response = {"jsonrpc": "2.0", "id": request["id"], "result": handle_request(request)}
-        except (ValueError, json.JSONDecodeError) as error:
+        except Exception as error:  # keep the stdio server alive for any single malformed request
             response = {
                 "jsonrpc": "2.0",
                 "id": request.get("id") if isinstance(request, dict) else None,

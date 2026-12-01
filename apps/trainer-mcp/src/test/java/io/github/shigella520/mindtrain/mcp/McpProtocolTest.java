@@ -223,6 +223,38 @@ class McpProtocolTest {
             .andExpect(jsonPath("$.error.message").value(org.hamcrest.Matchers.containsString("未提供兼容性信息")));
     }
 
+    @Test
+    void writeToolsDeclareAndForwardIdempotencyKeyWithEncodedPathIds() throws Exception {
+        String tools = mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
+                """))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        for (var tool : objectMapper.readTree(tools).path("result").path("tools")) {
+            boolean declared = tool.path("inputSchema").path("properties").has("idempotencyKey");
+            org.assertj.core.api.Assertions.assertThat(declared)
+                .as(tool.path("name").asText())
+                .isEqualTo(TrainerTools.WRITE_TOOLS.contains(tool.path("name").asText()));
+        }
+
+        when(coreClient.post(anyString(), any(), any())).thenReturn(objectMapper.readTree("{\"correct\":true}"));
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"submit_choice_answer",
+                  "arguments":{"assignmentId":"a/../b?x","answer":"A","idempotencyKey":"retry-key-1"}}}
+                """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.result.isError").value(false));
+        verify(coreClient).post(eq("/api/v1/assignments/a%2F..%2Fb%3Fx/attempts"), any(), eq("retry-key-1"));
+
+        mvc.perform(authenticatedPost().contentType(MediaType.APPLICATION_JSON).content("""
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_training_session",
+                  "arguments":{"domainId":"java","idempotencyKey":"retry-key-2"}}}
+                """))
+            .andExpect(status().isOk());
+        verify(coreClient).post(eq("/api/v1/sessions"),
+            org.mockito.ArgumentMatchers.argThat(body -> !body.has("idempotencyKey") && "java".equals(body.path("domainId").asText())),
+            eq("retry-key-2"));
+    }
+
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder authenticatedPost() {
         return post("/mcp")
             .header(HttpHeaders.AUTHORIZATION, "Bearer test-mcp-token")

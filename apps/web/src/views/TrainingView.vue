@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ArrowLeft, ArrowRight, Check, CircleAlert, Code2, LoaderCircle, RotateCcw, Sparkles, X } from '@lucide/vue'
 import { coreApi, CoreApiError } from '../services/core'
 import { useConfigStore } from '../stores/config'
@@ -41,6 +41,11 @@ async function loadDomains() {
     domainsLoading.value = false
   }
 }
+
+// Returning visitors skip the intro, so the domain list must load on mount too.
+onMounted(() => {
+  if (!showCodexIntro.value && config.configured) void loadDomains()
+})
 
 async function start() {
   if (!selectedDomainId.value) return

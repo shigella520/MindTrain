@@ -117,6 +117,7 @@ public class QuestionService {
         }
         var stored = question.deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) stored).put("status", "candidate");
+        canonicalizeCorrectOptions((ObjectNode) stored);
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
         jdbc.sql("""
                 INSERT INTO question(id, user_id, domain_id, status, current_version, session_eligible_id, created_at)
@@ -218,7 +219,10 @@ public class QuestionService {
         revised.put("promptVersion", revisionPromptVersion);
         revised.put("createdAt", now.toString());
         revised.put("reviewedAt", now.toString());
+        // Legacy content may carry unsorted or repeated answers; only reject duplicates the caller submits.
+        if (!changes.has("correctOptionIds")) canonicalizeCorrectOptions(revised);
         validateQuestion(revised, null, "revision_invalid");
+        canonicalizeCorrectOptions(revised);
         validateQuestionTopics(userId, revised.path("topicIds"), current.domainId(), "question_topics_cross_domain");
 
         int updated = jdbc.sql("""
@@ -353,6 +357,15 @@ public class QuestionService {
         }
     }
 
+    private void canonicalizeCorrectOptions(ObjectNode question) {
+        JsonNode source = question.path("correctOptionIds");
+        if (!source.isArray()) return;
+        List<String> ids = new ArrayList<>();
+        source.forEach(node -> ids.add(node.asText()));
+        ArrayNode sorted = question.putArray("correctOptionIds");
+        ids.stream().distinct().sorted().forEach(sorted::add);
+    }
+
     private void validateQuestion(JsonNode question, String requiredTopicId, String errorCode) {
         List<String> missing = new ArrayList<>();
         for (String field : List.of("id", "version", "type", "title", "stem", "options", "correctOptionIds",
@@ -382,8 +395,11 @@ public class QuestionService {
             optionIds.add(option.path("id").asText());
         });
         if (!optionIds.equals(Set.copyOf(OPTION_IDS))) invalid(errorCode, "Option IDs must be A, B, C and D");
+        if (!question.path("correctOptionIds").isArray()) invalid(errorCode, "Correct option IDs must be an array");
         Set<String> correct = new HashSet<>();
-        question.path("correctOptionIds").forEach(node -> correct.add(node.asText()));
+        question.path("correctOptionIds").forEach(node -> {
+            if (!correct.add(node.asText())) invalid(errorCode, "Correct option IDs must not repeat");
+        });
         if (!optionIds.containsAll(correct) || (type.equals("single_choice") && correct.size() != 1)
             || (type.equals("multiple_choice") && (correct.size() < 2 || correct.size() > 3))) {
             invalid(errorCode, "Correct option count does not match the question type");
