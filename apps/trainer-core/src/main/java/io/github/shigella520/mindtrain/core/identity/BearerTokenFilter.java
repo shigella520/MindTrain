@@ -34,12 +34,14 @@ public class BearerTokenFilter extends OncePerRequestFilter {
             return;
         }
         String userId = properties.security().bootstrapUserId();
-        if (isPublicDashboardRequest(request)) {
+        String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
+        // Anonymous dashboard reads fall back to the bootstrap user; a request that presents credentials is
+        // always authenticated normally (and rejected if they are invalid).
+        if (isPublicDashboardRequest(request) && authorization == null) {
             runAsUser(userId, request, response, chain);
             return;
         }
         if (properties.security().enabled()) {
-            String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
             if (authorization == null || !authorization.startsWith("Bearer ")) {
                 unauthorized(response);
                 return;
