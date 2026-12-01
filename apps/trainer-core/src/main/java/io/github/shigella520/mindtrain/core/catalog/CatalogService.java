@@ -1,14 +1,13 @@
 package io.github.shigella520.mindtrain.core.catalog;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.shigella520.mindtrain.core.api.ApiException;
 import io.github.shigella520.mindtrain.core.identity.UserContext;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import io.github.shigella520.mindtrain.core.support.JsonSupport;
+import io.github.shigella520.mindtrain.core.support.Text;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -18,10 +17,8 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
@@ -35,10 +32,12 @@ public class CatalogService {
     private static final Set<String> ORIGIN_TYPES = Set.of("local_reference", "ai_dialogue");
     private final JdbcClient jdbc;
     private final ObjectMapper objectMapper;
+    private final JsonSupport jsonSupport;
 
-    public CatalogService(JdbcClient jdbc, ObjectMapper objectMapper) {
+    public CatalogService(JdbcClient jdbc, JsonSupport jsonSupport) {
         this.jdbc = jdbc;
-        this.objectMapper = objectMapper;
+        this.jsonSupport = jsonSupport;
+        this.objectMapper = jsonSupport.mapper();
     }
 
     @Transactional
@@ -173,11 +172,17 @@ public class CatalogService {
 
     public List<DomainSummary> domains(String query) {
         String normalized = lower(query);
+        List<DomainRow> domains = domainRows().stream()
+            .filter(domain -> normalized.isEmpty()
+                || searchable(domain.id(), domain.name(), description(domain.content())).contains(normalized))
+            .toList();
+        if (domains.isEmpty()) return List.of();
+        // One topic query and one active-question scan for all domains instead of per-domain queries.
+        Map<String, List<TopicRow>> topicsByDomain = topicRowsByDomain();
         Map<String, Set<String>> questionIds = activeQuestionIds();
         List<DomainSummary> result = new ArrayList<>();
-        for (DomainRow domain : domainRows()) {
-            List<TopicRow> topics = topicRows(domain.id());
-            if (!normalized.isEmpty() && !searchable(domain.id(), domain.name(), description(domain.content())).contains(normalized)) continue;
+        for (DomainRow domain : domains) {
+            List<TopicRow> topics = topicsByDomain.getOrDefault(domain.id(), List.of());
             int activeQuestions = domainQuestionCount(topics, questionIds);
             result.add(new DomainSummary(domain.id(), domain.name(), description(domain.content()), domain.originType(),
                 (int) topics.stream().filter(topic -> topic.parentId() == null).count(), topics.size(), activeQuestions,
@@ -188,10 +193,12 @@ public class CatalogService {
 
     public TopicTreeResponse tree(String domainId) {
         DomainRow domain = requireDomain(domainId);
-        List<TopicRow> topics = topicRows(domainId);
-        Map<String, Set<String>> questionIds = activeQuestionIds();
+        return buildTree(domain, topicRows(domainId), activeQuestionIds(), masteryScores());
+    }
+
+    private TopicTreeResponse buildTree(DomainRow domain, List<TopicRow> topics,
+                                        Map<String, Set<String>> questionIds, Map<String, Integer> mastery) {
         Map<String, Integer> questionCounts = subtreeQuestionCounts(topics, questionIds);
-        Map<String, Integer> mastery = masteryScores();
         Map<String, TrainingState> trainingStates = trainingStates();
         Map<String, OffsetDateTime> reviewDueAt = reviewDueAt();
         Map<String, List<String>> topicChildren = new HashMap<>();
@@ -230,10 +237,12 @@ public class CatalogService {
         if (!blank(domainId) && !domains.containsKey(domainId)) requireDomain(domainId);
         Map<String, Set<String>> questionIds = activeQuestionIds();
         Map<String, Integer> mastery = masteryScores();
+        Map<String, List<TopicRow>> topicsByDomain = blank(domainId)
+            ? topicRowsByDomain() : Map.of(domainId, topicRows(domainId));
         List<TopicSearchResult> matches = new ArrayList<>();
         for (DomainRow domain : domains.values()) {
             if (!blank(domainId) && !domain.id().equals(domainId)) continue;
-            List<TopicRow> topics = topicRows(domain.id());
+            List<TopicRow> topics = topicsByDomain.getOrDefault(domain.id(), List.of());
             Map<String, Integer> questionCounts = subtreeQuestionCounts(topics, questionIds);
             Map<String, TopicRow> byId = new HashMap<>();
             topics.forEach(topic -> byId.put(topic.id(), topic));
@@ -258,20 +267,26 @@ public class CatalogService {
         List<TopicRow> all = topicRows(domain.id());
         Map<String, TopicRow> byId = new HashMap<>();
         all.forEach(item -> byId.put(item.id(), item));
-        Map<String, Integer> questionCounts = subtreeQuestionCounts(all, activeQuestionIds());
+        Map<String, Set<String>> questionIds = activeQuestionIds();
+        Map<String, Integer> questionCounts = subtreeQuestionCounts(all, questionIds);
         Map<String, Integer> mastery = masteryScores();
-        TopicNode treeNode = findNode(tree(domain.id()).roots(), topicId);
+        // Reuse the rows already loaded instead of re-querying everything through tree().
+        TopicNode treeNode = findNode(buildTree(domain, all, questionIds, mastery).roots(), topicId);
         List<JsonNode> relations = jdbc.sql("""
                 SELECT content_json FROM topic_relation
                 WHERE user_id=:userId AND (from_topic_id=:topicId OR to_topic_id=:topicId)
                 ORDER BY created_at, id
                 """).param("userId", UserContext.requireUserId()).param("topicId", topicId)
             .query(String.class).list().stream().map(this::read).toList();
+        List<String> sourceRefs = strings(topic.content().path("sourceRefs"));
         List<JsonNode> sources = new ArrayList<>();
-        for (String sourceId : strings(topic.content().path("sourceRefs"))) {
-            jdbc.sql("SELECT metadata_json FROM source_asset WHERE user_id=:userId AND id=:id")
-                .param("userId", UserContext.requireUserId()).param("id", sourceId).query(String.class).optional()
-                .map(this::read).ifPresent(sources::add);
+        if (!sourceRefs.isEmpty()) {
+            Map<String, JsonNode> sourcesById = new HashMap<>();
+            jdbc.sql("SELECT id, metadata_json FROM source_asset WHERE user_id=:userId AND id IN (:ids)")
+                .param("userId", UserContext.requireUserId()).param("ids", sourceRefs)
+                .query((rs, rowNum) -> Map.entry(rs.getString("id"), read(rs.getString("metadata_json"))))
+                .list().forEach(entry -> sourcesById.put(entry.getKey(), entry.getValue()));
+            sourceRefs.stream().map(sourcesById::get).filter(java.util.Objects::nonNull).forEach(sources::add);
         }
         return new TopicDetail(topic.id(), topic.domainId(), domain.name(), topic.parentId(), topic.name(),
             description(topic.content()), topic.kind(), topic.importance(), topic.sortOrder(),
@@ -492,6 +507,21 @@ public class CatalogService {
                 rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class))).list();
     }
 
+    private Map<String, List<TopicRow>> topicRowsByDomain() {
+        Map<String, List<TopicRow>> result = new HashMap<>();
+        jdbc.sql("""
+                SELECT t.id,t.domain_id,t.parent_id,t.name,t.kind,t.importance,t.content_json,t.sort_order,t.created_at,t.updated_at
+                FROM topic t JOIN knowledge_domain d ON d.id=t.domain_id
+                WHERE d.user_id=:userId ORDER BY t.sort_order,t.name,t.id
+                """).param("userId", UserContext.requireUserId())
+            .query((rs, rowNum) -> new TopicRow(rs.getString("id"), rs.getString("domain_id"),
+                rs.getString("parent_id"), rs.getString("name"), rs.getString("kind"), rs.getInt("importance"),
+                read(rs.getString("content_json")), rs.getInt("sort_order"),
+                rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class)))
+            .list().forEach(topic -> result.computeIfAbsent(topic.domainId(), ignored -> new ArrayList<>()).add(topic));
+        return result;
+    }
+
     private TopicRow requireTopic(String topicId) {
         return jdbc.sql("""
                 SELECT t.id,t.domain_id,t.parent_id,t.name,t.kind,t.importance,t.content_json,t.sort_order,t.created_at,t.updated_at
@@ -656,20 +686,12 @@ public class CatalogService {
     private String searchable(String... values) { return lower(String.join(" ", values)); }
     private String description(JsonNode content) { return text(content, "description", ""); }
     private List<String> keywords(JsonNode content) { return strings(content.path("keywords")); }
-    private List<String> strings(JsonNode node) {
-        List<String> result = new ArrayList<>();
-        if (node != null && node.isArray()) node.forEach(value -> { if (value.isTextual()) result.add(value.asText()); });
-        return result;
-    }
-    private int parseCursor(String cursor) {
-        if (blank(cursor)) return 0;
-        try { return Math.max(0, Integer.parseInt(cursor)); }
-        catch (NumberFormatException exception) { throw bad("catalog_search_cursor_invalid", "cursor must be a non-negative integer"); }
-    }
+    private List<String> strings(JsonNode node) { return JsonSupport.textStrings(node); }
+    private int parseCursor(String cursor) { return Text.parseOffsetCursor(cursor, "catalog_search_cursor_invalid"); }
     private String normalizedOrigin(String originType, String libraryId) {
         return blank(originType) ? (blank(libraryId) ? "ai_dialogue" : "local_reference") : originType;
     }
-    private String lower(String value) { return value == null ? "" : value.trim().toLowerCase(Locale.ROOT); }
+    private String lower(String value) { return Text.lower(value); }
     private boolean domainExists(String id) { return count("SELECT COUNT(*) FROM knowledge_domain WHERE user_id=:userId AND id=:id", id) > 0; }
     private boolean topicExists(String id) { return topicDomain(id) != null; }
     private String topicDomain(String id) {
@@ -688,43 +710,21 @@ public class CatalogService {
     private ImportResponse response(String id, String originType, String libraryId, String context, String hash,
                                     String status, String proposal, String validation, String diff,
                                     OffsetDateTime createdAt, OffsetDateTime appliedAt, OffsetDateTime rejectedAt) {
-        try {
-            return new ImportResponse(id, id, originType, libraryId, read(context), hash, status, read(proposal),
-                objectMapper.readValue(validation, Validation.class), objectMapper.readValue(diff, Diff.class),
-                createdAt, appliedAt, rejectedAt);
-        } catch (JsonProcessingException exception) { throw new IllegalStateException(exception); }
+        return new ImportResponse(id, id, originType, libraryId, read(context), hash, status, read(proposal),
+            jsonSupport.read(validation, Validation.class), jsonSupport.read(diff, Diff.class),
+            createdAt, appliedAt, rejectedAt);
     }
 
-    private String canonical(JsonNode node) {
-        if (node.isObject()) {
-            TreeMap<String, JsonNode> sorted = new TreeMap<>();
-            node.fields().forEachRemaining(entry -> sorted.put(entry.getKey(), entry.getValue()));
-            ObjectNode object = objectMapper.createObjectNode();
-            sorted.forEach((key, value) -> object.set(key, read(canonical(value))));
-            return json(object);
-        }
-        if (node.isArray()) {
-            ArrayNode array = objectMapper.createArrayNode();
-            node.forEach(value -> array.add(read(canonical(value))));
-            return json(array);
-        }
-        return json(node);
-    }
-
-    private String sha256(String value) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(digest);
-        } catch (Exception exception) { throw new IllegalStateException(exception); }
-    }
+    private String canonical(JsonNode node) { return jsonSupport.canonical(node); }
+    private String sha256(String value) { return JsonSupport.sha256(value); }
 
     private ArrayNode array(JsonNode node, String field) { return node.path(field) instanceof ArrayNode a ? a : objectMapper.createArrayNode(); }
     private String text(JsonNode node, String field) { return text(node, field, ""); }
     private String text(JsonNode node, String field, String fallback) { String value = node.path(field).asText(""); return blank(value) ? fallback : value; }
     private String nullable(JsonNode node, String field) { String value = text(node, field); return blank(value) ? null : value; }
-    private boolean blank(String value) { return value == null || value.isBlank(); }
-    private String json(JsonNode value) { try { return objectMapper.writeValueAsString(value); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
-    private JsonNode read(String value) { try { return objectMapper.readTree(value); } catch (JsonProcessingException e) { throw new IllegalStateException(e); } }
+    private boolean blank(String value) { return Text.blank(value); }
+    private String json(JsonNode value) { return jsonSupport.write(value); }
+    private JsonNode read(String value) { return jsonSupport.read(value); }
     private ApiException bad(String code, String message) { return new ApiException(HttpStatus.BAD_REQUEST, code, message); }
     private ApiException hashMismatch() { return new ApiException(HttpStatus.CONFLICT, "catalog_proposal_hash_mismatch", "proposalHash does not match the preview"); }
 
