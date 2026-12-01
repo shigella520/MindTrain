@@ -1,0 +1,13 @@
+# Keep local build output, dependencies and private data out of image build contexts.
+.git
+.github
+.claude
+.skill-venv
+**/node_modules
+**/target
+**/dist
+backup
+var
+*.dump
+.env
+**/.env

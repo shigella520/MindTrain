@@ -73,10 +73,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # TODO(coordinator): add Web lint / API contract checks here, once the
-      # package.json scripts exist, e.g. separate steps for `lint`,
-      # `check:api` and `lint:api`. Keep them before `test` so cheap static
-      # checks fail fast.
+      - name: Lint
+        run: pnpm lint
+
+      - name: Check generated API types
+        run: pnpm check:api
+
+      - name: Lint OpenAPI contract
+        run: pnpm lint:api
 
       - name: Test
         run: pnpm test
@@ -84,28 +88,41 @@ jobs:
       - name: Build
         run: pnpm build
 
-  # TODO(coordinator): add the PostgreSQL integration-test job here.
-  # Suggested shape (commands intentionally left out until they exist):
-  #
-  # integration-postgres:
-  #   name: Integration (PostgreSQL 16)
-  #   runs-on: ubuntu-latest
-  #   services:
-  #     postgres:
-  #       image: postgres:16-alpine
-  #       env:
-  #         POSTGRES_DB: mindtrain
-  #         POSTGRES_USER: mindtrain
-  #         POSTGRES_PASSWORD: mindtrain-ci   # throwaway CI-only credential
-  #       ports:
-  #         - 5432:5432
-  #       options: >-
-  #         --health-cmd "pg_isready -U mindtrain -d mindtrain"
-  #         --health-interval 5s --health-timeout 3s --health-retries 20
-  #   steps:
-  #     - checkout + setup-java (same pins as the platform job)
-  #     - run: <integration test command>
-  #
-  # Every job in this file is a prerequisite of the docker jobs in ci.yml and
-  # publish-dev-image.yml (they `needs: verify`), so a new job here gates
-  # image publication automatically.
+  integration-postgres:
+    name: Integration (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: mindtrain
+          POSTGRES_USER: mindtrain
+          POSTGRES_PASSWORD: mindtrain-ci # throwaway CI-only credential
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mindtrain -d mindtrain"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Each Spring test context runs Flyway in its own random schema; see
+      # apps/trainer-core/src/test/.../testsupport/PostgresTestEnvironmentPostProcessor.java.
+      - name: Trainer Core tests on PostgreSQL
+        env:
+          MINDTRAIN_TEST_POSTGRES_URL: jdbc:postgresql://localhost:5432/mindtrain
+          MINDTRAIN_TEST_POSTGRES_USERNAME: mindtrain
+          MINDTRAIN_TEST_POSTGRES_PASSWORD: mindtrain-ci
+        run: mvn -B -pl apps/trainer-core -am test
+
+# Every job in this file is a prerequisite of the docker jobs in ci.yml and
+# publish-dev-image.yml (they `needs: verify`), so a new job here gates image
+# publication automatically.
