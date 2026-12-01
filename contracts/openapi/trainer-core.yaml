@@ -2,110 +2,172 @@ openapi: 3.1.0
 info:
   title: MindTrain Training Core API
   version: 1.1.0
+  description: |
+    Training Core REST API。错误响应统一为 `{code, message}`（见 `Error`）。
+    所有写操作要求 `Idempotency-Key`；相同用户、操作和键的重试返回首次结果。
 servers:
   - url: http://127.0.0.1:8080
 security:
   - bearerAuth: []
+tags:
+  - name: training
+  - name: questions
+  - name: reports
+  - name: settings
+  - name: catalog
 paths:
   /api/v1/sessions:
     post:
       operationId: createTrainingSession
+      tags: [training]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
-            schema:
-              type: object
-              properties:
-                domainId:
-                  type: string
-                  description: 可选；只有一个领域时 Core 自动选择，存在多个领域时必须显式传入。
-                schedulerProvider:
-                  type: string
-                  enum: [weighted]
-                  default: weighted
-                  description: 稳定技术标识符；weighted 的中文展示名为“加权调度”。
+            schema: {$ref: '#/components/schemas/CreateSessionRequest'}
       responses:
-        '200': {description: Session created}
+        '200':
+          description: Session created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'scheduler_not_supported 或 idempotency_key_required'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: training_domain_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: 'no_training_domains、training_domain_selection_required 或 training_domain_empty'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/sessions/{sessionId}/assignments/next:
     post:
       operationId: getNextAssignment
+      tags: [training]
       parameters:
-        - {name: sessionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/SessionId'
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: Safe assignment or generation request with a Core-selected question type, difficulty, and knowledge point
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    enum: [assignment, generation_required, no_available_items, session_complete]
-                  generationProfile:
-                    oneOf:
-                      - $ref: '#/components/schemas/GenerationProfile'
-                      - type: 'null'
+              schema: {$ref: '#/components/schemas/NextAssignment'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: session_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: 'session_not_active、session_domain_invalid、question_deleted、assignment_cancelled 或 training_domain_empty'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/assignments/{assignmentId}/attempts:
     post:
       operationId: submitChoiceAnswer
+      tags: [training]
       parameters:
-        - {name: assignmentId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/AssignmentId'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [answer]
-              properties:
-                answer: {type: string}
+            schema: {$ref: '#/components/schemas/SubmitAttemptRequest'}
       responses:
-        '200': {description: Deterministic grading and explanation}
+        '200':
+          description: Deterministic grading by exact option-set equality and explanation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Attempt'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'answer_unparseable 或 idempotency_key_required'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: 'assignment_not_found 或 question_not_found'}
+        '409': {$ref: '#/components/responses/Conflict', description: 'session_not_active、assignment_cancelled、assignment_already_answered、question_deleted、session_domain_invalid 或 candidate_session_mismatch'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/assignments/{assignmentId}/reject:
     post:
       operationId: rejectGeneratedQuestion
+      tags: [training]
       description: 仅允许拒绝尚未作答且属于当前用户 Session 的 AI 临时题；物理删除 Assignment、QuestionVersion 和 Question，并恢复主问题新题额度。
       parameters:
-        - {name: assignmentId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/AssignmentId'
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
-        '200': {description: 临时题已物理删除，可以请求替代题}
-        '404': {description: Assignment 不存在或不属于当前用户}
-        '409': {description: 题目已经作答，或不是可拒绝的 AI 临时题}
+        '200':
+          description: 临时题已物理删除，可以请求替代题
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RejectedGeneratedQuestion'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: assignment_not_found（Assignment 不存在或不属于当前用户）}
+        '409': {$ref: '#/components/responses/Conflict', description: candidate_already_answered 或 question_not_rejectable（题目已经作答，或不是可拒绝的 AI 临时题）}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/sessions/{sessionId}/interactions:
     post:
       operationId: recordInteraction
+      tags: [training]
       parameters:
-        - {name: sessionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/SessionId'
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InteractionRequest'}
       responses:
-        '200': {description: Interaction appended without consuming the assignment}
+        '200':
+          description: Interaction appended without consuming the assignment
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Interaction'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'invalid_request（content 必填）或 idempotency_key_required'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: session_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: session_domain_invalid}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/sessions/{sessionId}/finish:
     post:
       operationId: finishTrainingSession
+      tags: [training]
+      description: 结束 Session，取消剩余待答项并清理未作答的临时题；已结束的 Session 原样返回。
       parameters:
-        - {name: sessionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/SessionId'
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
-        '200': {description: Session completed}
+        '200':
+          description: Session completed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: session_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: session_domain_invalid}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/candidates:
     post:
       operationId: createCandidateQuestion
+      tags: [training]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CandidateRequest'}
       responses:
-        '200': {description: Session-scoped temporary candidate accepted; answering activates it for ordinary scheduling}
+        '200':
+          description: Session-scoped temporary candidate accepted; answering activates it for ordinary scheduling
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CandidateResult'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'candidate_invalid、candidate_profile_mismatch、parent_attempt_required、parent_attempt_invalid 或 idempotency_key_required'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: topic_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: 'session_not_active、candidate_domain_mismatch 或 candidate_id_exists'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/questions/{questionId}/revisions:
     post:
       operationId: reviseActiveQuestion
+      tags: [questions]
       description: 答题前后均可创建不可变新版本；来源 Assignment 可引用旧版本。默认保留历史绑定和评分，仅显式重绑时要求来源待答且版本匹配。
       parameters:
-        - {name: questionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/QuestionId'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
@@ -125,12 +187,20 @@ paths:
                 promptVersion: {type: string}
                 applyToPendingAssignment: {type: boolean, default: false, description: 为 true 时要求 sourceAssignmentId 仍为待答，并将它原子重绑到新版本。}
       responses:
-        '200': {description: 新版本已保存并写入修订审计记录}
-        '400': {description: 修订字段、来源 Assignment 或题目结构无效}
-        '409': {description: 题目不是 active 可复习题、expectedVersion 已过期，或来源 Assignment 已不再待答}
+        '200':
+          description: 新版本已保存并写入修订审计记录
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QuestionRevisionResult'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'revision_reason_required、revision_changes_invalid、revision_assignment_required、revision_assignment_invalid 或 idempotency_key_required'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: question_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: 'question_not_active、question_version_conflict 或 revision_assignment_not_pending'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/questions:
     get:
       operationId: listActiveQuestions
+      tags: [questions]
       description: 列出当前用户的 active 或 deleted 题目；candidate 永不进入全局题库，列表永不返回答案。摘要包含 status、deletedAt、deletionReason。
       parameters:
         - {name: status, in: query, required: false, schema: {type: string, enum: [active, deleted], default: active}}
@@ -141,35 +211,55 @@ paths:
         - {name: learningState, in: query, required: false, schema: {type: string, enum: [learned, unseen, all], default: learned}}
         - {name: result, in: query, required: false, schema: {type: string, enum: [correct, wrong]}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
-        - {name: cursor, in: query, required: false, schema: {type: string}}
+        - {name: cursor, in: query, required: false, schema: {type: string}, description: 上一页返回的 nextCursor}
       responses:
-        '200': {description: 题目摘要分页；不含答案和解析}
+        '200':
+          description: 题目摘要分页；不含答案和解析
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QuestionPage'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'question_status_invalid 或 question_cursor_invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
   /api/v1/questions/{questionId}:
     get:
       operationId: getQuestionDetail
+      tags: [questions]
       description: 返回 active 或 deleted 题目详情；仅当当前版本已有 Attempt 时显示当前版本答案与解析。最近作答附带该 Attempt 对应版本的 question 内容。
       parameters:
-        - {name: questionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/QuestionId'
       responses:
-        '200': {description: 安全的题目详情、来源与最近作答记录}
-        '404': {description: 题目不存在、属于临时题或不属于当前用户}
+        '200':
+          description: 安全的题目详情、来源与最近作答记录
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QuestionDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: question_not_found（题目不存在、属于临时题或不属于当前用户）}
   /api/v1/questions/{questionId}/revision-context:
     get:
       operationId: getQuestionRevisionContext
+      tags: [questions]
       description: 供 Codex 维护流程读取完整当前版本及状态；来源 Assignment 可为已答或旧版本。需要认证，此接口包含答案，不得用于未答训练题展示。
       parameters:
-        - {name: questionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/QuestionId'
         - {name: assignmentId, in: query, required: false, schema: {type: string}}
         - {name: expectedVersion, in: query, required: false, schema: {type: integer, minimum: 1}}
       responses:
-        '200': {description: questionId、version、question、status、assignmentId、可空 sourceAssignmentVersion 和 sourceAssignmentStatus}
-        '409': {description: 版本冲突或来源 Assignment 不属于该题及当前用户}
+        '200':
+          description: questionId、version、question、status、assignmentId、可空 sourceAssignmentVersion 和 sourceAssignmentStatus
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QuestionRevisionContext'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: question_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: question_version_conflict 或 revision_assignment_invalid（来源 Assignment 不属于该题及当前用户）}
   /api/v1/questions/{questionId}/delete:
     post:
       operationId: deleteSavedQuestion
+      tags: [questions]
       description: 软删除已保存题，取消所有待答项并释放未消费的新题预占额度；保留版本、答题、掌握度和复习历史。相同幂等键重试返回原结果。
       parameters:
-        - {name: questionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/QuestionId'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
@@ -183,16 +273,23 @@ paths:
                 reason: {type: string, minLength: 1}
                 sourceAssignmentId: {type: string}
       responses:
-        '200': {description: 返回 questionId、version、status 和 cancelledAssignmentCount；重复删除不新增审计}
-        '400': {description: 缺少原因或来源 Assignment 无效}
-        '404': {description: 题目不存在或不属于当前用户}
-        '409': {description: question_version_conflict 或 question_status_invalid（临时题需拒绝）}
+        '200':
+          description: 返回 questionId、version、status 和 cancelledAssignmentCount；重复删除不新增审计
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QuestionLifecycleResult'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'deletion_reason_required、revision_assignment_invalid 或 idempotency_key_required'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: question_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: question_version_conflict 或 question_status_invalid（临时题需拒绝）}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/questions/{questionId}/restore:
     post:
       operationId: restoreSavedQuestion
+      tags: [questions]
       description: 恢复已删除题为 active，保留原复习进度及到期时间，不恢复已取消 Assignment。
       parameters:
-        - {name: questionId, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/QuestionId'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
@@ -204,30 +301,53 @@ paths:
               properties:
                 expectedVersion: {type: integer, minimum: 1}
       responses:
-        '200': {description: 返回 questionId、version、status、cancelledAssignmentCount（0）；重复恢复不新增审计}
-        '404': {description: 题目不存在或不属于当前用户}
-        '409': {description: question_version_conflict 或 question_status_invalid}
+        '200':
+          description: 返回 questionId、version、status、cancelledAssignmentCount（0）；重复恢复不新增审计
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QuestionLifecycleResult'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: question_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: question_version_conflict 或 question_status_invalid}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/reports/overview:
     get:
       operationId: getLearningReport
+      tags: [reports]
       description: 默认要求 Bearer Token；仅当实例显式开启公开看板时允许匿名读取聚合统计。
+      security:
+        - bearerAuth: []
+        - {}
       responses:
         '200':
           description: 学习与内容概览；包含按 reportingTimeZone 统计的今日主问题数、每日目标、调度配额，以及有最低样本门槛的待加强、擅长和数据积累中知识点。
           content:
             application/json:
               schema: {$ref: '#/components/schemas/LearningReport'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
   /api/v1/schedulers/backlog:
     get:
       operationId: getSchedulerBacklog
+      tags: [reports]
       description: 默认要求 Bearer Token；仅当实例显式开启公开看板时允许匿名读取调度积压。
+      security:
+        - bearerAuth: []
+        - {}
       parameters:
         - {name: domainId, in: query, required: false, schema: {type: string}, description: 可选训练领域过滤；省略时返回全局聚合。}
       responses:
-        '200': {description: Due backlog and new-item allowance}
+        '200':
+          description: Due backlog and new-item allowance
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchedulerBacklog'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: training_domain_not_found}
   /api/v1/settings/training:
     get:
       operationId: getTrainingSettings
+      tags: [settings]
       description: 读取数据库中的应用级训练配置；需要 Bearer Token。
       responses:
         '200':
@@ -235,8 +355,10 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TrainingSettings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
     put:
       operationId: updateTrainingSettings
+      tags: [settings]
       description: 更新应用级训练配置；新建 Session 随即使用新配置，已有 Session 保持创建时的 targetCount。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -252,10 +374,13 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TrainingSettings'}
-        '400': {description: 配置值或时区无效}
+        '400': {$ref: '#/components/responses/BadRequest', description: training_settings_invalid（配置值或时区无效）或 idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/catalog/domains:
     get:
       operationId: listKnowledgeDomains
+      tags: [catalog]
       description: 列出当前用户的所有训练领域；知识目录始终要求认证，不受公开 Dashboard 开关影响。
       parameters:
         - {name: q, in: query, required: false, schema: {type: string}}
@@ -265,36 +390,57 @@ paths:
           content:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/KnowledgeDomain'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
   /api/v1/catalog/domains/{domainId}/tree:
     get:
       operationId: getKnowledgeCatalogTree
+      tags: [catalog]
       parameters:
         - {name: domainId, in: path, required: true, schema: {type: string}}
       responses:
         '200':
           description: 一个领域下按稳定顺序组织的多根知识点森林
-        '404': {description: Domain not found for the authenticated user}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeCatalogTree'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: knowledge_domain_not_found}
   /api/v1/catalog/topics/search:
     get:
       operationId: searchKnowledgeTopics
+      tags: [catalog]
       parameters:
         - {name: q, in: query, required: true, schema: {type: string, minLength: 1}}
         - {name: domainId, in: query, required: false, schema: {type: string}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
         - {name: cursor, in: query, required: false, schema: {type: string}}
       responses:
-        '200': {description: 匹配知识点、所属领域和祖先路径}
+        '200':
+          description: 匹配知识点、所属领域和祖先路径
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeTopicSearchResponse'}
+        '400': {$ref: '#/components/responses/BadRequest', description: catalog_search_query_required 或 catalog_search_cursor_invalid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: knowledge_domain_not_found}
   /api/v1/catalog/topics/{topicId}:
     get:
       operationId: getKnowledgeTopic
+      tags: [catalog]
       parameters:
         - {name: topicId, in: path, required: true, schema: {type: string}}
       responses:
-        '200': {description: 知识点详情、子节点、关系、来源、题目覆盖和掌握度}
-        '404': {description: Topic not found for the authenticated user}
+        '200':
+          description: 知识点详情、子节点、关系、来源、题目覆盖和掌握度
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeTopicDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: knowledge_topic_not_found}
   /api/v1/catalog/drafts/preview:
     post:
       operationId: previewTrainingDomain
+      tags: [catalog]
       description: 校验并保存由本地资料或 AI 对话整理出的不可变训练领域草案，不修改正式目录。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -309,17 +455,27 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '400': {$ref: '#/components/responses/BadRequest', description: 'catalog_origin_type_invalid、catalog_proposal_invalid、catalog_source_data_forbidden 或 idempotency_key_required'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/catalog/drafts/{draftId}:
     get:
       operationId: getTrainingDomainDraft
+      tags: [catalog]
       parameters:
         - {name: draftId, in: path, required: true, schema: {type: string}}
       responses:
-        '200': {description: Training-domain draft preview}
-        '404': {description: Draft not found for the authenticated user}
+        '200':
+          description: Training-domain draft preview
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: catalog_draft_not_found}
   /api/v1/catalog/drafts/{draftId}/confirm:
     post:
       operationId: confirmTrainingDomain
+      tags: [catalog]
       description: 用户确认后，使用预览返回的精确 proposalHash 原子写入正式知识目录。
       parameters:
         - {name: draftId, in: path, required: true, schema: {type: string}}
@@ -328,57 +484,452 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [proposalHash]
-              properties:
-                proposalHash: {type: string, pattern: '^[0-9a-f]{64}$'}
+            schema: {$ref: '#/components/schemas/ConfirmDraftRequest'}
       responses:
-        '200': {description: Draft confirmed or an idempotent prior result}
-        '409': {description: Hash mismatch, conflict, invalid or already discarded draft}
+        '200':
+          description: Draft confirmed or an idempotent prior result
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: catalog_draft_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: catalog_proposal_hash_mismatch、catalog_draft_not_applicable 或目录冲突}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/catalog/drafts/{draftId}/discard:
     post:
       operationId: discardTrainingDomainDraft
+      tags: [catalog]
       parameters:
         - {name: draftId, in: path, required: true, schema: {type: string}}
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
-        '200': {description: Draft discarded without changing active catalog}
+        '200':
+          description: Draft discarded without changing active catalog
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: catalog_draft_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: catalog_draft_already_applied}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/catalog/imports/preview:
     post:
       deprecated: true
       operationId: previewKnowledgeCatalogImport
+      tags: [catalog]
       description: previewTrainingDomain 的本地资料兼容别名。
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CatalogPreviewRequest'}
       responses:
-        '200': {description: Compatibility response}
+        '200':
+          description: Compatibility response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/catalog/imports/{importId}:
     get:
       deprecated: true
       operationId: getKnowledgeCatalogImport
+      tags: [catalog]
       parameters: [{name: importId, in: path, required: true, schema: {type: string}}]
       responses:
-        '200': {description: Compatibility response}
+        '200':
+          description: Compatibility response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: catalog_draft_not_found}
   /api/v1/catalog/imports/{importId}/apply:
     post:
       deprecated: true
       operationId: applyKnowledgeCatalogImport
+      tags: [catalog]
       parameters:
         - {name: importId, in: path, required: true, schema: {type: string}}
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConfirmDraftRequest'}
       responses:
-        '200': {description: Compatibility response}
+        '200':
+          description: Compatibility response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: catalog_draft_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: catalog_proposal_hash_mismatch 或 catalog_draft_not_applicable}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
   /api/v1/catalog/imports/{importId}/reject:
     post:
       deprecated: true
       operationId: rejectKnowledgeCatalogImport
+      tags: [catalog]
       parameters:
         - {name: importId, in: path, required: true, schema: {type: string}}
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
-        '200': {description: Compatibility response}
+        '200':
+          description: Compatibility response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrainingDomainDraft'}
+        '400': {$ref: '#/components/responses/BadRequest', description: idempotency_key_required}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound', description: catalog_draft_not_found}
+        '409': {$ref: '#/components/responses/Conflict', description: catalog_draft_already_applied}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
 components:
   schemas:
+    Error:
+      type: object
+      required: [code, message]
+      description: Core 的统一错误体。客户端应按 code 分支，message 仅用于展示。
+      properties:
+        code:
+          type: string
+          description: 稳定的机器可读错误码。
+          examples:
+            - unauthorized
+            - invalid_request
+            - idempotency_key_required
+            - idempotency_key_reused
+            - answer_unparseable
+            - session_not_active
+            - question_version_conflict
+            - question_deleted
+            - assignment_cancelled
+        message: {type: string}
+    CreateSessionRequest:
+      type: object
+      properties:
+        domainId:
+          type: string
+          description: 可选；只有一个领域时 Core 自动选择，存在多个领域时必须显式传入。
+        schedulerProvider:
+          type: string
+          enum: [weighted]
+          default: weighted
+          description: 稳定技术标识符；weighted 的中文展示名为“加权调度”。
+    Session:
+      type: object
+      required: [id, domainId, domainName, status, targetCount, completedMainQuestions, followUpCount, schedulerProvider, startedAt, endedAt]
+      properties:
+        id: {type: string}
+        domainId: {type: string}
+        domainName: {type: string}
+        status: {type: string, enum: [active, completed]}
+        targetCount: {type: integer, minimum: 1}
+        completedMainQuestions: {type: integer, minimum: 0}
+        followUpCount: {type: integer, minimum: 0}
+        schedulerProvider: {type: string}
+        startedAt: {type: string, format: date-time}
+        endedAt: {type: [string, 'null'], format: date-time}
+    QuestionType:
+      type: string
+      enum: [single_choice, multiple_choice]
+    QuestionOption:
+      type: object
+      required: [id, text]
+      properties:
+        id: {type: string}
+        text: {type: string}
+    SafeQuestion:
+      type: object
+      description: 待答题目的安全展示，不含答案、解析和来源。
+      required: [id, version, type, title, stem, options, topicIds, difficulty]
+      properties:
+        id: {type: string}
+        version: {type: integer, minimum: 1}
+        type: {$ref: '#/components/schemas/QuestionType'}
+        title: {type: string}
+        stem: {type: string}
+        options: {type: array, items: {$ref: '#/components/schemas/QuestionOption'}}
+        topicIds: {type: array, items: {type: string}}
+        difficulty: {type: integer}
+    Assignment:
+      type: object
+      required: [assignmentId, attemptType, parentAttemptId, sourceKind, selectionReason, question, answerPrompt]
+      properties:
+        assignmentId: {type: string}
+        attemptType: {type: string, enum: [main, follow_up]}
+        parentAttemptId: {type: [string, 'null']}
+        sourceKind: {type: string, enum: [review, new, candidate, follow_up_candidate]}
+        selectionReason:
+          oneOf:
+            - type: string
+              enum: [DUE_REVIEW, PLANNED_NEW, SHORTAGE_FILL, AI_CANDIDATE, FOLLOW_UP]
+            - type: 'null'
+        question: {$ref: '#/components/schemas/SafeQuestion'}
+        answerPrompt: {type: string, description: 中性作答提示，不泄露答案数量或选项组合。}
+    TopicContext:
+      type: object
+      required: [id, name, importance, applicableVersions, keywords, sourceRefs]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        importance: {type: integer}
+        applicableVersions: {type: array, items: {type: string}}
+        keywords: {type: array, items: {type: string}}
+        sourceRefs: {type: array, items: {type: string}}
+    NextAssignment:
+      type: object
+      required: [status, assignment, message, generationContext, generationProfile, details]
+      properties:
+        status:
+          type: string
+          enum: [assignment, generation_required, no_available_items, session_complete]
+        assignment:
+          oneOf:
+            - $ref: '#/components/schemas/Assignment'
+            - type: 'null'
+        message: {type: [string, 'null']}
+        generationContext:
+          oneOf:
+            - $ref: '#/components/schemas/TopicContext'
+            - type: 'null'
+        generationProfile:
+          oneOf:
+            - $ref: '#/components/schemas/GenerationProfile'
+            - type: 'null'
+        details:
+          description: generation_required 时含 requiredStatus、sessionId、quotaMode、neutralAnswerPrompt；no_available_items 时含 reason、dueCount、newItemAllowance。
+          oneOf:
+            - type: object
+              additionalProperties: true
+            - type: 'null'
+    SubmitAttemptRequest:
+      type: object
+      required: [answer]
+      properties:
+        answer: {type: string, description: 选项字母（可用逗号分隔）、数字别名 1-4 或完整选项文本。}
+    OptionAnalysis:
+      type: object
+      required: [optionId, correct, analysis]
+      properties:
+        optionId: {type: string}
+        correct: {type: boolean}
+        analysis: {type: string}
+    Explanation:
+      type: object
+      additionalProperties: true
+      properties:
+        conclusion: {type: string}
+        optionAnalysis: {type: array, items: {$ref: '#/components/schemas/OptionAnalysis'}}
+        mechanism: {type: array, items: {type: string}}
+        pitfalls: {type: array, items: {type: string}}
+        versionNotes: {type: array, items: {type: string}}
+    QuestionSource:
+      type: object
+      additionalProperties: true
+      properties:
+        title: {type: string}
+        url: {type: string}
+        accessedAt: {type: string}
+        sourceType: {type: string}
+        libraryId: {type: string}
+        relativePath: {type: string}
+        contentHash: {type: string}
+        locator: {type: string}
+    Attempt:
+      type: object
+      required: [attemptId, assignmentId, selectedOptionIds, correctOptionIds, correct, score, explanation, sources, answeredAt]
+      properties:
+        attemptId: {type: string}
+        assignmentId: {type: string}
+        selectedOptionIds: {type: array, items: {type: string}}
+        correctOptionIds: {type: array, items: {type: string}}
+        correct: {type: boolean}
+        score: {type: integer, enum: [0, 100]}
+        explanation: {$ref: '#/components/schemas/Explanation'}
+        sources: {type: array, items: {$ref: '#/components/schemas/QuestionSource'}}
+        answeredAt: {type: string, format: date-time}
+    RejectedGeneratedQuestion:
+      type: object
+      required: [assignmentId, questionId, sessionId, rejected, physicallyDeleted, newItemAllowanceRestored]
+      properties:
+        assignmentId: {type: string}
+        questionId: {type: string}
+        sessionId: {type: string}
+        rejected: {type: boolean}
+        physicallyDeleted: {type: boolean}
+        newItemAllowanceRestored: {type: boolean}
+    InteractionRequest:
+      type: object
+      required: [content]
+      properties:
+        assignmentId: {type: string}
+        eventType: {type: string, default: clarification_question}
+        content: {type: string, minLength: 1}
+        model: {type: string}
+        promptVersion: {type: string}
+    Interaction:
+      type: object
+      required: [id, sessionId, assignmentId, createdAt, consumedQuestion]
+      properties:
+        id: {type: string}
+        sessionId: {type: string}
+        assignmentId: {type: [string, 'null']}
+        createdAt: {type: string, format: date-time}
+        consumedQuestion: {type: boolean, const: false}
+    CandidateQuestion:
+      type: object
+      description: 完整题目内容；Core 校验四个选项 A-D、答案数量与题型匹配、至少一个来源（url/title/accessedAt）及四条选项解析。
+      required: [id, version, type, title, stem, options, correctOptionIds, topicIds, difficulty, importance, explanation, sources, createdBy, promptVersion, createdAt]
+      additionalProperties: true
+      properties:
+        id: {type: string}
+        version: {type: integer, minimum: 1}
+        type: {$ref: '#/components/schemas/QuestionType'}
+        title: {type: string, minLength: 1}
+        stem: {type: string, minLength: 1}
+        options: {type: array, minItems: 4, maxItems: 4, items: {$ref: '#/components/schemas/QuestionOption'}}
+        correctOptionIds: {type: array, minItems: 1, maxItems: 3, uniqueItems: true, items: {type: string, enum: [A, B, C, D]}}
+        topicIds: {type: array, minItems: 1, items: {type: string}}
+        difficulty: {type: integer, minimum: 1, maximum: 5}
+        importance: {type: integer, minimum: 1, maximum: 5}
+        explanation: {$ref: '#/components/schemas/Explanation'}
+        sources: {type: array, minItems: 1, items: {$ref: '#/components/schemas/QuestionSource'}}
+        createdBy: {type: string}
+        promptVersion: {type: string}
+        createdAt: {type: string}
+    CandidateRequest:
+      type: object
+      required: [sessionId, topicId, question]
+      properties:
+        sessionId: {type: string}
+        topicId: {type: string}
+        question: {$ref: '#/components/schemas/CandidateQuestion'}
+        attemptType: {type: string, enum: [main, follow_up], description: 省略时按主问题临时题处理；follow_up 需要 parentAttemptId。}
+        parentAttemptId: {type: string}
+    CandidateResult:
+      type: object
+      required: [questionId, version, status, sessionId, usableInCurrentSession, assignmentId]
+      properties:
+        questionId: {type: string}
+        version: {type: integer}
+        status: {type: string, const: candidate}
+        sessionId: {type: string}
+        usableInCurrentSession: {type: boolean}
+        assignmentId: {type: [string, 'null'], description: 仅 follow_up 临时题立即创建 Assignment。}
+    QuestionRevisionResult:
+      type: object
+      required: [revisionId, questionId, previousVersion, version, status, reason, sourceAssignmentId, assignmentRebound, revisedAt]
+      properties:
+        revisionId: {type: string}
+        questionId: {type: string}
+        previousVersion: {type: integer}
+        version: {type: integer}
+        status: {type: string, const: active}
+        reason: {type: string}
+        sourceAssignmentId: {type: [string, 'null']}
+        assignmentRebound: {type: boolean}
+        revisedAt: {type: string, format: date-time}
+    QuestionContent:
+      type: object
+      description: 存储的题目版本内容。题库详情中当前版本未作答时不含 correctOptionIds 和 explanation。
+      required: [id, version, type, title, stem, options, topicIds, difficulty]
+      additionalProperties: true
+      properties:
+        id: {type: string}
+        version: {type: integer}
+        type: {$ref: '#/components/schemas/QuestionType'}
+        title: {type: string}
+        stem: {type: string}
+        options: {type: array, items: {$ref: '#/components/schemas/QuestionOption'}}
+        topicIds: {type: array, items: {type: string}}
+        difficulty: {type: integer}
+        importance: {type: integer}
+        correctOptionIds: {type: array, items: {type: string}}
+        explanation: {$ref: '#/components/schemas/Explanation'}
+        sources: {type: array, items: {$ref: '#/components/schemas/QuestionSource'}}
+        status: {type: string}
+        createdBy: {type: string}
+        promptVersion: {type: string}
+        createdAt: {type: string}
+    QuestionStatus:
+      type: string
+      enum: [active, deleted]
+    QuestionSummary:
+      type: object
+      required: [id, domainId, version, type, title, stem, topicIds, difficulty, sources, attemptCount, correctCount, wrongCount, lastAnsweredAt, nextReviewAt, createdAt, status, deletedAt, deletionReason]
+      properties:
+        id: {type: string}
+        domainId: {type: string}
+        version: {type: integer}
+        type: {$ref: '#/components/schemas/QuestionType'}
+        title: {type: string}
+        stem: {type: string}
+        topicIds: {type: array, items: {type: string}}
+        difficulty: {type: integer}
+        sources: {type: array, items: {$ref: '#/components/schemas/QuestionSource'}}
+        attemptCount: {type: integer, minimum: 0}
+        correctCount: {type: integer, minimum: 0}
+        wrongCount: {type: integer, minimum: 0}
+        lastAnsweredAt: {type: [string, 'null'], format: date-time}
+        nextReviewAt: {type: [string, 'null'], format: date-time}
+        createdAt: {type: string, format: date-time}
+        status: {$ref: '#/components/schemas/QuestionStatus'}
+        deletedAt: {type: [string, 'null'], format: date-time}
+        deletionReason: {type: [string, 'null']}
+    QuestionPage:
+      type: object
+      required: [items, total, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/QuestionSummary'}}
+        total: {type: integer, minimum: 0}
+        nextCursor: {type: [string, 'null'], description: 还有下一页时的不透明游标；最后一页为 null。}
+    QuestionAttemptSummary:
+      type: object
+      required: [id, questionVersion, selectedOptionIds, correct, score, answeredAt, question]
+      properties:
+        id: {type: string}
+        questionVersion: {type: integer}
+        selectedOptionIds: {type: array, items: {type: string}}
+        correct: {type: boolean}
+        score: {type: integer, enum: [0, 100]}
+        answeredAt: {type: string, format: date-time}
+        question: {$ref: '#/components/schemas/QuestionContent'}
+    QuestionDetail:
+      type: object
+      required: [summary, answerVisible, question, attempts]
+      properties:
+        summary: {$ref: '#/components/schemas/QuestionSummary'}
+        answerVisible: {type: boolean}
+        question: {$ref: '#/components/schemas/QuestionContent'}
+        attempts: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/QuestionAttemptSummary'}}
+    QuestionRevisionContext:
+      type: object
+      required: [questionId, version, assignmentId, question, status, sourceAssignmentVersion, sourceAssignmentStatus]
+      properties:
+        questionId: {type: string}
+        version: {type: integer}
+        assignmentId: {type: [string, 'null']}
+        question: {$ref: '#/components/schemas/QuestionContent'}
+        status: {$ref: '#/components/schemas/QuestionStatus'}
+        sourceAssignmentVersion: {type: [integer, 'null']}
+        sourceAssignmentStatus: {type: [string, 'null']}
+    QuestionLifecycleResult:
+      type: object
+      required: [questionId, version, status, cancelledAssignmentCount]
+      properties:
+        questionId: {type: string}
+        version: {type: integer}
+        status: {$ref: '#/components/schemas/QuestionStatus'}
+        cancelledAssignmentCount: {type: integer, minimum: 0}
     MasteryTopic:
       type: object
       required: [topic_id, name, domain_id, domain_name, topic_path, mastery_score, correct_count, wrong_count, attempt_count, last_answered_at]
@@ -395,7 +946,7 @@ components:
         last_answered_at: {type: string, format: date-time}
     LearningReport:
       type: object
-      required: [attempts, correct, accuracy, todayCompletedMainQuestions, todayCorrectMainQuestions, todayAccuracy, todayReviewCompleted, todayNewItemsIntroduced, todayCompletedSessions, dailyTarget, dueCount, newItemsPaused, schedulerStatus, activeQuestions, reviewableQuestionCount, unseenQuestionCount, weakTopics, strongTopics, insufficientEvidenceTopics, insufficientEvidenceTopicCount]
+      required: [attempts, correct, accuracy, todayCompletedMainQuestions, todayCorrectMainQuestions, todayAccuracy, todayReviewCompleted, todayNewItemsIntroduced, todayCompletedSessions, dailyTarget, reviewBudget, newBudget, reportingTimeZone, completedSessions, dueCount, newItemAllowance, newItemsPaused, schedulerStatus, schedulerProvider, schedulerProviderName, activeQuestions, reviewableQuestionCount, unseenQuestionCount, pendingGeneratedQuestions, knowledgeDomainCount, knowledgeTopicCount, weakTopics, strongTopics, insufficientEvidenceTopics, insufficientEvidenceTopicCount]
       properties:
         attempts: {type: integer, minimum: 0}
         correct: {type: integer, minimum: 0}
@@ -407,14 +958,24 @@ components:
         todayNewItemsIntroduced: {type: integer, minimum: 0, description: 报表日内创建且未被拒绝的 main new/candidate Assignment 数量}
         todayCompletedSessions: {type: integer, minimum: 0}
         dailyTarget: {type: integer, minimum: 1}
+        reviewBudget: {type: integer, minimum: 0}
+        newBudget: {type: integer, minimum: 0}
+        reportingTimeZone: {type: string}
+        completedSessions: {type: integer, minimum: 0}
         dueCount: {type: integer, minimum: 0}
-        oldestDueAt: {type: string, format: date-time}
+        oldestDueAt: {type: string, format: date-time, description: 无到期项时省略}
+        newItemAllowance: {type: integer, minimum: 0}
         newItemsPaused: {type: boolean}
         schedulerStatus: {type: string, enum: [healthy, due, overdue, paused, completed]}
-        newItemsPauseReason: {type: string, enum: [backlog_count, overdue_age, backlog_count_and_overdue_age]}
+        newItemsPauseReason: {type: string, enum: [backlog_count, overdue_age, backlog_count_and_overdue_age], description: 仅暂停新题时出现}
+        schedulerProvider: {type: string}
+        schedulerProviderName: {type: string}
         activeQuestions: {type: integer, minimum: 0}
         reviewableQuestionCount: {type: integer, minimum: 0}
         unseenQuestionCount: {type: integer, minimum: 0}
+        pendingGeneratedQuestions: {type: integer, minimum: 0}
+        knowledgeDomainCount: {type: integer, minimum: 0}
+        knowledgeTopicCount: {type: integer, minimum: 0}
         weakTopics:
           type: array
           description: 最多 5 个；至少作答 2 次且掌握度低于 60。
@@ -428,7 +989,14 @@ components:
           description: 最多 5 个尚未达到分类样本门槛的知识点。
           items: {$ref: '#/components/schemas/MasteryTopic'}
         insufficientEvidenceTopicCount: {type: integer, minimum: 0}
-      additionalProperties: true
+    SchedulerBacklog:
+      type: object
+      required: [dueCount, oldestDueAt, newItemAllowance, newItemsPaused]
+      properties:
+        dueCount: {type: integer, minimum: 0}
+        oldestDueAt: {type: [string, 'null'], format: date-time}
+        newItemAllowance: {type: integer, minimum: 0}
+        newItemsPaused: {type: boolean}
     CatalogPreviewRequest:
       type: object
       required: [originType, proposal]
@@ -447,6 +1015,11 @@ components:
             topics: {type: array, items: {type: object}}
             relations: {type: array, items: {type: object}}
             sources: {type: array, items: {$ref: '#/components/schemas/SourceAsset'}}
+    ConfirmDraftRequest:
+      type: object
+      required: [proposalHash]
+      properties:
+        proposalHash: {type: string, pattern: '^[0-9a-f]{64}$'}
     SourceAsset:
       type: object
       required: [id, sourceType, url, title, accessedAt]
@@ -462,24 +1035,35 @@ components:
         locator: {type: string}
     TrainingDomainDraft:
       type: object
-      required: [draftId, importId, originType, context, proposalHash, status, proposal, validation, diff, createdAt]
+      required: [draftId, importId, originType, libraryId, context, proposalHash, status, proposal, validation, diff, createdAt, appliedAt, rejectedAt]
       properties:
         draftId: {type: string, description: 新工具使用的训练领域草案 ID}
         importId: {type: string}
         originType: {type: string, enum: [local_reference, ai_dialogue]}
-        libraryId: {type: string}
+        libraryId: {type: [string, 'null']}
         context: {type: object}
         proposalHash: {type: string}
         status: {type: string, enum: [previewed, invalid, conflict, applied, rejected]}
         proposal: {type: object}
-        validation: {type: object}
-        diff: {type: object}
+        validation:
+          type: object
+          required: [errors, warnings]
+          properties:
+            errors: {type: array, items: {type: string}}
+            warnings: {type: array, items: {type: string}}
+        diff:
+          type: object
+          required: [create, unchanged, conflicts]
+          properties:
+            create: {type: array, items: {type: string}}
+            unchanged: {type: array, items: {type: string}}
+            conflicts: {type: array, items: {type: string}}
         createdAt: {type: string, format: date-time}
         appliedAt: {type: [string, 'null'], format: date-time}
         rejectedAt: {type: [string, 'null'], format: date-time}
     KnowledgeDomain:
       type: object
-      required: [id, name, description, originType, rootTopicCount, topicCount, activeQuestionCount]
+      required: [id, name, description, originType, rootTopicCount, topicCount, activeQuestionCount, createdAt, updatedAt]
       properties:
         id: {type: string}
         name: {type: string}
@@ -488,6 +1072,96 @@ components:
         rootTopicCount: {type: integer, minimum: 0}
         topicCount: {type: integer, minimum: 0}
         activeQuestionCount: {type: integer, minimum: 0, description: 领域内去重后的有效题目总数}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: [string, 'null'], format: date-time}
+    TopicTrainingStatus:
+      type: string
+      enum: [untrained, accumulating, needs_work, strengthening, strong]
+    TopicTraining:
+      type: object
+      required: [status, attemptCount, dueCount, overdueCount, statusCounts]
+      properties:
+        status:
+          description: 叶子节点的训练状态；聚合节点为 null，使用 statusCounts。
+          oneOf:
+            - $ref: '#/components/schemas/TopicTrainingStatus'
+            - type: 'null'
+        attemptCount: {type: integer, minimum: 0}
+        dueCount: {type: integer, minimum: 0}
+        overdueCount: {type: integer, minimum: 0}
+        statusCounts:
+          type: object
+          additionalProperties: {type: integer, minimum: 0}
+    KnowledgeTopicNode:
+      type: object
+      required: [id, domainId, parentId, name, description, kind, importance, sortOrder, keywords, sourceRefs, childCount, activeQuestionCount, masteryScore, training, children]
+      properties:
+        id: {type: string}
+        domainId: {type: string}
+        parentId: {type: [string, 'null']}
+        name: {type: string}
+        description: {type: string}
+        kind: {type: string}
+        importance: {type: integer}
+        sortOrder: {type: integer}
+        keywords: {type: array, items: {type: string}}
+        sourceRefs: {type: array, items: {type: string}}
+        childCount: {type: integer, minimum: 0}
+        activeQuestionCount: {type: integer, minimum: 0}
+        masteryScore: {type: [integer, 'null'], minimum: 0, maximum: 100}
+        training: {$ref: '#/components/schemas/TopicTraining'}
+        children: {type: array, items: {$ref: '#/components/schemas/KnowledgeTopicNode'}}
+    KnowledgeCatalogTree:
+      type: object
+      required: [domain, roots]
+      properties:
+        domain: {$ref: '#/components/schemas/KnowledgeDomain'}
+        roots: {type: array, items: {$ref: '#/components/schemas/KnowledgeTopicNode'}}
+    KnowledgeTopicSearchResult:
+      type: object
+      required: [id, domainId, domainName, parentId, name, description, ancestorPath, keywords, activeQuestionCount, masteryScore]
+      properties:
+        id: {type: string}
+        domainId: {type: string}
+        domainName: {type: string}
+        parentId: {type: [string, 'null']}
+        name: {type: string}
+        description: {type: string}
+        ancestorPath: {type: array, items: {type: string}}
+        keywords: {type: array, items: {type: string}}
+        activeQuestionCount: {type: integer, minimum: 0}
+        masteryScore: {type: [integer, 'null'], minimum: 0, maximum: 100}
+    KnowledgeTopicSearchResponse:
+      type: object
+      required: [items, total, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/KnowledgeTopicSearchResult'}}
+        total: {type: integer, minimum: 0}
+        nextCursor: {type: [string, 'null']}
+    KnowledgeTopicDetail:
+      type: object
+      required: [id, domainId, domainName, parentId, name, description, kind, importance, sortOrder, ancestorPath, keywords, sourceRefs, activeQuestionCount, masteryScore, training, children, relations, sources, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        domainId: {type: string}
+        domainName: {type: string}
+        parentId: {type: [string, 'null']}
+        name: {type: string}
+        description: {type: string}
+        kind: {type: string}
+        importance: {type: integer}
+        sortOrder: {type: integer}
+        ancestorPath: {type: array, items: {type: string}}
+        keywords: {type: array, items: {type: string}}
+        sourceRefs: {type: array, items: {type: string}}
+        activeQuestionCount: {type: integer, minimum: 0}
+        masteryScore: {type: [integer, 'null'], minimum: 0, maximum: 100}
+        training: {$ref: '#/components/schemas/TopicTraining'}
+        children: {type: array, items: {$ref: '#/components/schemas/KnowledgeTopicNode'}}
+        relations: {type: array, items: {type: object, additionalProperties: true}}
+        sources: {type: array, items: {type: object, additionalProperties: true}}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: [string, 'null'], format: date-time}
     UpdateTrainingSettings:
       type: object
       required: [questionCount, newBudget, backlogPauseThreshold, overduePauseDays, pendingCandidateTtlHours, reportingTimeZone]
@@ -497,12 +1171,12 @@ components:
         backlogPauseThreshold: {type: integer, minimum: 0, maximum: 10000}
         overduePauseDays: {type: integer, minimum: 1, maximum: 365}
         pendingCandidateTtlHours: {type: integer, minimum: 1, maximum: 8760}
-        reportingTimeZone: {type: string, example: Asia/Shanghai}
+        reportingTimeZone: {type: string, examples: [Asia/Shanghai]}
     TrainingSettings:
       allOf:
         - $ref: '#/components/schemas/UpdateTrainingSettings'
         - type: object
-          required: [reviewBudget, updatedAt]
+          required: [reviewBudget, updatedAt, updatedBy]
           properties:
             reviewBudget: {type: integer, minimum: 0, description: questionCount - newBudget}
             updatedAt: {type: string, format: date-time}
@@ -511,16 +1185,14 @@ components:
       type: object
       required: [questionType, difficulty, knowledgePoint]
       properties:
-        questionType:
-          type: string
-          enum: [single_choice, multiple_choice]
+        questionType: {$ref: '#/components/schemas/QuestionType'}
         difficulty:
           type: integer
           minimum: 1
           maximum: 5
         knowledgePoint:
           type: object
-          required: [topicId, name, importance, applicableVersions, keywords, sourceRefs, sourceReferences, referenceLibraryIds]
+          required: [topicId, name, importance, applicableVersions, javaVersions, keywords, sourceRefs, sourceReferences, referenceLibraryIds]
           properties:
             topicId: {type: string}
             name: {type: string}
@@ -539,6 +1211,32 @@ components:
             referenceLibraryIds:
               type: array
               items: {type: string}
+  responses:
+    BadRequest:
+      description: 请求无效；具体原因见 code。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: 缺少或无效的 Bearer Token（code 为 unauthorized）。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: 资源不存在或不属于当前用户。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: 当前状态不允许该操作。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    IdempotencyKeyReused:
+      description: idempotency_key_reused：同一 Idempotency-Key 已用于不同的请求内容。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
   securitySchemes:
     bearerAuth:
       type: http
@@ -548,4 +1246,20 @@ components:
       name: Idempotency-Key
       in: header
       required: true
+      description: 写操作幂等键；缺失或为空时返回 400 idempotency_key_required。
       schema: {type: string, minLength: 1}
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema: {type: string}
+    AssignmentId:
+      name: assignmentId
+      in: path
+      required: true
+      schema: {type: string}
+    QuestionId:
+      name: questionId
+      in: path
+      required: true
+      schema: {type: string}
