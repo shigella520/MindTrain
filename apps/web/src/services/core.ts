@@ -1,4 +1,4 @@
-import { useConfigStore } from '../stores/config'
+import { UNAUTHORIZED_MESSAGE, useConfigStore } from '../stores/config'
 import { DEFAULT_SCHEDULER_PROVIDER_ID } from '../domain/schedulers'
 import type { QuestionLifecycleResult } from '../types/api'
 import type { Attempt, Backlog, KnowledgeCatalogTree, KnowledgeDomain, KnowledgeTopicDetail, KnowledgeTopicSearchResponse, NextAssignment, Overview, QuestionDetail, QuestionPage, RejectedGeneratedQuestion, Session, TrainingSettings } from '../types/api'
@@ -13,6 +13,13 @@ export class CoreApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | undefined
+
+/** Registers the navigation performed after Core rejects the stored token (wired in main.ts). */
+export function onUnauthorized(handler: (() => void) | undefined) {
+  unauthorizedHandler = handler
+}
+
 function idempotencyKey(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`
 }
@@ -22,9 +29,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('Accept', 'application/json')
   if (options.body) headers.set('Content-Type', 'application/json')
-  if (config.token) headers.set('Authorization', `Bearer ${config.token}`)
+  const sentToken = config.token
+  if (sentToken) headers.set('Authorization', `Bearer ${sentToken}`)
 
   const response = await fetch(`${config.apiBaseUrl}${path}`, { ...options, headers })
+  // Anonymous requests (public dashboard) have no token to expire; only a rejected token triggers re-entry.
+  if (response.status === 401 && sentToken) {
+    if (config.expireToken(sentToken)) unauthorizedHandler?.()
+    throw new CoreApiError(UNAUTHORIZED_MESSAGE, 401, 'unauthorized')
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}))
     throw new CoreApiError(body.message || `Training Core returned HTTP ${response.status}`, response.status, body.code)
