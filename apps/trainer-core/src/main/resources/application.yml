@@ -22,5 +22,5 @@ mindtrain:
     enabled: ${MINDTRAIN_SECURITY_ENABLED:true}
     bootstrap-user-id: ${MINDTRAIN_BOOTSTRAP_USER_ID:local-admin}
     bootstrap-display-name: ${MINDTRAIN_BOOTSTRAP_DISPLAY_NAME:Local Admin}
-    bootstrap-token: ${MINDTRAIN_BOOTSTRAP_TOKEN:change-me}
+    bootstrap-token: ${MINDTRAIN_BOOTSTRAP_TOKEN:}
     public-dashboard-enabled: ${MINDTRAIN_PUBLIC_DASHBOARD_ENABLED:false}

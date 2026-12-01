@@ -12,6 +12,16 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class TrainerTools {
+    /** Tools that POST to Core; each accepts an optional caller-supplied idempotency key for safe retries. */
+    static final java.util.Set<String> WRITE_TOOLS = java.util.Set.of(
+        "create_training_session", "get_next_assignment", "submit_choice_answer", "reject_generated_question",
+        "record_interaction", "create_candidate_question", "revise_saved_question", "delete_saved_question",
+        "restore_saved_question", "finish_training_session", "preview_training_domain", "confirm_training_domain",
+        "discard_training_domain_draft", "preview_knowledge_catalog_import", "apply_knowledge_catalog_import",
+        "reject_knowledge_catalog_import");
+    static final String IDEMPOTENCY_KEY_DESCRIPTION =
+        "Optional idempotency key; reuse the exact same value when retrying the same write after a timeout";
+
     private final CoreClient core;
     private final ObjectMapper objectMapper;
 
@@ -136,19 +146,19 @@ public class TrainerTools {
     public JsonNode call(String name, JsonNode arguments) {
         String key = arguments.path("idempotencyKey").asText(null);
         return switch (name) {
-            case "create_training_session" -> core.post("/api/v1/sessions", arguments, key);
-            case "get_next_assignment" -> core.post("/api/v1/sessions/" + required(arguments, "sessionId") + "/assignments/next",
+            case "create_training_session" -> core.post("/api/v1/sessions", without(arguments, "idempotencyKey"), key);
+            case "get_next_assignment" -> core.post("/api/v1/sessions/" + encode(required(arguments, "sessionId")) + "/assignments/next",
                 objectMapper.createObjectNode(), key);
-            case "submit_choice_answer" -> core.post("/api/v1/assignments/" + required(arguments, "assignmentId") + "/attempts",
+            case "submit_choice_answer" -> core.post("/api/v1/assignments/" + encode(required(arguments, "assignmentId")) + "/attempts",
                 objectMapper.createObjectNode().put("answer", required(arguments, "answer")), key);
             case "reject_generated_question" -> core.post(
-                "/api/v1/assignments/" + required(arguments, "assignmentId") + "/reject",
+                "/api/v1/assignments/" + encode(required(arguments, "assignmentId")) + "/reject",
                 objectMapper.createObjectNode(), key);
-            case "record_interaction" -> core.post("/api/v1/sessions/" + required(arguments, "sessionId") + "/interactions",
+            case "record_interaction" -> core.post("/api/v1/sessions/" + encode(required(arguments, "sessionId")) + "/interactions",
                 without(arguments, "sessionId", "idempotencyKey"), key);
-            case "create_candidate_question" -> core.post("/api/v1/candidates", arguments, key);
+            case "create_candidate_question" -> core.post("/api/v1/candidates", without(arguments, "idempotencyKey"), key);
             case "revise_saved_question" -> core.post(
-                "/api/v1/questions/" + required(arguments, "questionId") + "/revisions",
+                "/api/v1/questions/" + encode(required(arguments, "questionId")) + "/revisions",
                 without(arguments, "questionId", "idempotencyKey"), key);
             case "get_question_revision_context" -> core.get(
                 "/api/v1/questions/" + encode(required(arguments, "questionId")) + "/revision-context"
@@ -157,7 +167,7 @@ public class TrainerTools {
                 "/api/v1/questions/" + encode(required(arguments, "questionId"))
                     + ("delete_saved_question".equals(name) ? "/delete" : "/restore"),
                 without(arguments, "questionId", "idempotencyKey"), key);
-            case "finish_training_session" -> core.post("/api/v1/sessions/" + required(arguments, "sessionId") + "/finish",
+            case "finish_training_session" -> core.post("/api/v1/sessions/" + encode(required(arguments, "sessionId")) + "/finish",
                 objectMapper.createObjectNode(), key);
             case "get_learning_report" -> core.get("/api/v1/reports/overview");
             case "get_scheduler_backlog" -> core.get(
@@ -181,12 +191,12 @@ public class TrainerTools {
             case "preview_knowledge_catalog_import" -> core.post("/api/v1/catalog/imports/preview",
                 without(arguments, "idempotencyKey"), key);
             case "get_knowledge_catalog_import" -> core.get(
-                "/api/v1/catalog/imports/" + required(arguments, "importId"));
+                "/api/v1/catalog/imports/" + encode(required(arguments, "importId")));
             case "apply_knowledge_catalog_import" -> core.post(
-                "/api/v1/catalog/imports/" + required(arguments, "importId") + "/apply",
+                "/api/v1/catalog/imports/" + encode(required(arguments, "importId")) + "/apply",
                 objectMapper.createObjectNode().put("proposalHash", required(arguments, "proposalHash")), key);
             case "reject_knowledge_catalog_import" -> core.post(
-                "/api/v1/catalog/imports/" + required(arguments, "importId") + "/reject",
+                "/api/v1/catalog/imports/" + encode(required(arguments, "importId")) + "/reject",
                 objectMapper.createObjectNode(), key);
             default -> throw new IllegalArgumentException("Unknown tool: " + name);
         };
@@ -237,6 +247,9 @@ public class TrainerTools {
         ObjectNode tool = objectMapper.createObjectNode();
         tool.put("name", name);
         tool.put("description", description);
+        if (WRITE_TOOLS.contains(name)) {
+            ((ObjectNode) inputSchema.path("properties")).set("idempotencyKey", string(IDEMPOTENCY_KEY_DESCRIPTION));
+        }
         tool.set("inputSchema", inputSchema);
         return tool;
     }

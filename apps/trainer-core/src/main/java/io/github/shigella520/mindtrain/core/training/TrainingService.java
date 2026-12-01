@@ -176,13 +176,21 @@ public class TrainingService {
             throw new ApiException(HttpStatus.CONFLICT, "session_domain_invalid",
                 "Assignment question belongs to a different training domain");
         }
+        // Lock order is question -> session, matching finishSession and question deletion.
+        String sessionStatus = jdbc.sql("SELECT status FROM training_session WHERE id = :id FOR UPDATE")
+            .param("id", assignment.sessionId()).query(String.class).single();
+        if (!"active".equals(sessionStatus)) {
+            throw new ApiException(HttpStatus.CONFLICT, "session_not_active", "Session is not active; start a new session");
+        }
         if ("cancelled".equals(assignment.status())) throw new ApiException(HttpStatus.CONFLICT, "assignment_cancelled", "Assignment was cancelled; request another assignment");
         if (!"pending".equals(assignment.status())) throw new ApiException(HttpStatus.CONFLICT, "assignment_already_answered", "Assignment is already answered");
 
         QuestionRecord question = questions.get(assignment.questionId(), assignment.questionVersion());
         List<String> selected = normalizeAnswer(request.answer(), question.content());
-        List<String> correct = questions.jsonList(question.content().path("correctOptionIds"));
-        boolean isCorrect = selected.equals(correct);
+        // Grade by option-set equality; stored legacy content may be unsorted or contain duplicates.
+        List<String> correct = questions.jsonList(question.content().path("correctOptionIds")).stream()
+            .distinct().sorted().toList();
+        boolean isCorrect = java.util.Set.copyOf(selected).equals(java.util.Set.copyOf(correct));
         int score = isCorrect ? 100 : 0;
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
         String attemptId = "attempt-" + UUID.randomUUID();
@@ -256,6 +264,15 @@ public class TrainingService {
         SessionRow session = session(sessionId, userId);
         if (!"active".equals(session.status())) return toResponse(session);
         cleanupPendingCandidates(sessionId, userId);
+        // Candidate cleanup takes question locks first; then lock the session (question -> session order)
+        // so a concurrent answer either commits before the summary or sees the session as completed.
+        jdbc.sql("SELECT id FROM training_session WHERE id = :id FOR UPDATE").param("id", sessionId).query(String.class).single();
+        session = session(sessionId, userId);
+        if (!"active".equals(session.status())) return toResponse(session);
+        jdbc.sql("""
+                UPDATE assignment SET status = 'cancelled', cancellation_reason = 'session_finished'
+                WHERE session_id = :sessionId AND status = 'pending'
+                """).param("sessionId", sessionId).update();
         JsonNode summary = sessionSummary(sessionId, userId);
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
         jdbc.sql("UPDATE training_session SET status = 'completed', ended_at = :endedAt, summary_json = :summary WHERE id = :id")

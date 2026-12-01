@@ -22,7 +22,7 @@
 - `get_learning_report`: returns a live daily snapshot (`todayCompletedMainQuestions`, `todayCorrectMainQuestions`, `todayAccuracy`, `todayReviewCompleted`, `todayNewItemsIntroduced`, `todayCompletedSessions`), backlog and `schedulerStatus`, content inventory (`reviewableQuestionCount`, `unseenQuestionCount`), and three mastery classifications. `newBudget` is a per-session policy limit; do not describe `newItemAllowance` as a daily remaining quota. `weakTopics` requires at least 2 attempts and mastery below 60; `strongTopics` requires at least 3 attempts and mastery at least 75; `insufficientEvidenceTopics` must be described as still accumulating evidence, not as weak or strong.
 - `get_scheduler_backlog`: returns due backlog and new-item allowance, optionally filtered by `domainId`.
 
-Assignment payloads intentionally exclude `correctOptionIds`, explanations, and sources. Keep the returned assignment ID until an answer succeeds. Use a stable idempotency key when retrying the same write.
+Assignment payloads intentionally exclude `correctOptionIds`, explanations, and sources. Keep the returned assignment ID until an answer succeeds. Every write tool accepts an optional `idempotencyKey`. The bridge generates one when omitted and retries transient failures with it; when an error still reports `idempotencyKey=<key>`, retry the same write with exactly that key so Core replays the original result instead of writing twice.
 
 ## Local reference tools
 
