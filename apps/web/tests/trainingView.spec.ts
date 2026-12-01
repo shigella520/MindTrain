@@ -86,7 +86,10 @@ describe('TrainingView', () => {
           options: [{ id: 'A', text: 'Alpha' }, { id: 'B', text: 'Beta' }, { id: 'C', text: 'Gamma' }, { id: 'D', text: 'Delta' }] },
       },
     } as unknown as NextAssignment)
-    vi.mocked(coreApi.submitAnswer).mockResolvedValue({ correct: true, correctOptionIds: ['A', 'C'] } as never)
+    vi.mocked(coreApi.submitAnswer).mockResolvedValue({
+      correct: true, score: 100, correctOptionIds: ['A', 'C'],
+      explanation: { conclusion: 'Because.', mechanism: [], optionAnalysis: [] },
+    } as never)
 
     const wrapper = mountView()
     await flushPromises()
@@ -103,6 +106,7 @@ describe('TrainingView', () => {
 
     await press('Enter')
     expect(coreApi.submitAnswer).toHaveBeenCalledWith('a', 'A,C')
+    expect(wrapper.text()).toContain('Because.')
     wrapper.unmount()
   })
 })
