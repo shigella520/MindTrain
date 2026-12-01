@@ -92,6 +92,9 @@ public class QuestionService {
     @Transactional
     public CandidateResponse createCandidate(String sessionId, String topicId, JsonNode question,
                                              String attemptType, String parentAttemptId) {
+        if (attemptType != null && !attemptType.isBlank() && !List.of("main", "follow_up").contains(attemptType)) {
+            invalid("candidate_attempt_type_invalid", "attemptType must be main or follow_up");
+        }
         String userId = UserContext.requireUserId();
         String sessionDomainId = jdbc.sql("""
                 SELECT domain_id FROM training_session
@@ -350,7 +353,7 @@ public class QuestionService {
             VALUES (:id,:questionId,:userId,:version,:action,:reason,:source,:at)
             """).param("id", "lifecycle-" + java.util.UUID.randomUUID()).param("questionId", questionId)
             .param("userId", userId).param("version", expectedVersion).param("action", delete ? "delete" : "restore")
-            .param("reason", delete ? reason.trim() : null).param("source", blankNull(sourceAssignmentId))
+            .param("reason", blankNull(reason) == null ? null : reason.trim()).param("source", blankNull(sourceAssignmentId))
             .param("at", now).update();
         return new LifecycleResponse(questionId, expectedVersion, status, cancelled);
     }

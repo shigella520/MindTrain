@@ -149,7 +149,8 @@ public class CoreApiController {
     public QuestionService.LifecycleResponse restoreQuestion(@PathVariable String id,
         @RequestHeader("Idempotency-Key") String key, @RequestBody LifecycleRequest request) {
         return idempotency.executeQuestion(id, "restore-question", key, request, QuestionService.LifecycleResponse.class,
-            () -> questions.changeStatus(id, request.expectedVersion(), false, null, null));
+            () -> questions.changeStatus(id, request.expectedVersion(), false,
+                request.reason(), request.sourceAssignmentId()));
     }
 
     public record LifecycleRequest(int expectedVersion, String reason, String sourceAssignmentId) {}

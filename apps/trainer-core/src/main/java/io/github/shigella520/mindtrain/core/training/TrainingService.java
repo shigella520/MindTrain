@@ -31,6 +31,9 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class TrainingService {
+    static final List<String> INTERACTION_EVENT_TYPES = List.of(
+        "clarification_question", "hint_requested", "answer_challenge", "explanation_followup");
+
     private final JdbcClient jdbc;
     private final JsonSupport json;
     private final QuestionService questions;
@@ -234,6 +237,11 @@ public class TrainingService {
         String userId = UserContext.requireUserId();
         session(sessionId, userId);
         if (request.content() == null || request.content().isBlank()) throw new IllegalArgumentException("content is required");
+        String eventType = blankDefault(request.eventType(), "clarification_question");
+        if (!INTERACTION_EVENT_TYPES.contains(eventType)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "interaction_event_type_invalid",
+                "eventType must be one of " + String.join(", ", INTERACTION_EVENT_TYPES));
+        }
         String assignmentId = blankNull(request.assignmentId());
         if (assignmentId != null) {
             String assignmentSession = jdbc.sql("""
@@ -254,7 +262,7 @@ public class TrainingService {
                 VALUES (:id, :sessionId, :assignmentId, :userId, :eventType, :content, :model, :promptVersion, :createdAt)
                 """)
             .param("id", id).param("sessionId", sessionId).param("assignmentId", assignmentId)
-            .param("userId", userId).param("eventType", blankDefault(request.eventType(), "clarification_question"))
+            .param("userId", userId).param("eventType", eventType)
             .param("content", request.content()).param("model", request.model()).param("promptVersion", request.promptVersion())
             .param("createdAt", now).update();
         return new InteractionResponse(id, sessionId, assignmentId, now, false);
