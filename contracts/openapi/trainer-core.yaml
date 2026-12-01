@@ -300,6 +300,8 @@ paths:
               required: [expectedVersion]
               properties:
                 expectedVersion: {type: integer, minimum: 1}
+                reason: {type: string, description: 可选；与删除请求共用请求体，恢复时 Core 不使用该字段。}
+                sourceAssignmentId: {type: string, description: 可选；与删除请求共用请求体，恢复时 Core 不使用该字段。}
       responses:
         '200':
           description: 返回 questionId、version、status、cancelledAssignmentCount（0）；重复恢复不新增审计
@@ -772,7 +774,10 @@ components:
       required: [content]
       properties:
         assignmentId: {type: string}
-        eventType: {type: string, default: clarification_question}
+        eventType:
+          type: string
+          enum: [clarification_question, hint_requested, answer_challenge, explanation_followup]
+          default: clarification_question
         content: {type: string, minLength: 1}
         model: {type: string}
         promptVersion: {type: string}
@@ -813,7 +818,7 @@ components:
         sessionId: {type: string}
         topicId: {type: string}
         question: {$ref: '#/components/schemas/CandidateQuestion'}
-        attemptType: {type: string, enum: [main, follow_up], description: 省略时按主问题临时题处理；follow_up 需要 parentAttemptId。}
+        attemptType: {type: string, enum: [main, follow_up], default: main, description: 省略时按主问题临时题处理；follow_up 需要 parentAttemptId。}
         parentAttemptId: {type: string}
     CandidateResult:
       type: object
@@ -1042,7 +1047,7 @@ components:
         originType: {type: string, enum: [local_reference, ai_dialogue]}
         libraryId: {type: [string, 'null']}
         context: {type: object}
-        proposalHash: {type: string}
+        proposalHash: {type: string, pattern: '^[0-9a-f]{64}$', description: 小写十六进制 SHA-256；确认时原样回传。}
         status: {type: string, enum: [previewed, invalid, conflict, applied, rejected]}
         proposal: {type: object}
         validation:
