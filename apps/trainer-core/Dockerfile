@@ -1,6 +1,6 @@
 # Base images are pinned by digest; the tag is kept for readability and
 # Dependabot (docker ecosystem) refreshes both.
-FROM maven:3.9.9-eclipse-temurin-21@sha256:3a4ab3276a087bf276f79cae96b1af04f53731bec53fb2e651aca79e4b10211e AS build
+FROM maven:3.10.0-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c AS build
 WORKDIR /workspace
 COPY pom.xml ./
 COPY apps/trainer-core/pom.xml apps/trainer-core/pom.xml
@@ -8,7 +8,7 @@ COPY apps/trainer-mcp/pom.xml apps/trainer-mcp/pom.xml
 COPY apps/trainer-core/src apps/trainer-core/src
 RUN mvn -pl apps/trainer-core -am -DskipTests package
 
-FROM eclipse-temurin:21-jre-jammy@sha256:a1f290685211bdddc1bae17d9de360807e6e2c21db84111d9420416786905e9c
+FROM eclipse-temurin:25-jre-jammy@sha256:1c6798886da1ae157e6c751cedb80eacf15d883e651ffe9acdcc534c19f482de
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 mindtrain \
     && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mindtrain
